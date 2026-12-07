@@ -150,8 +150,9 @@ Rectangle {
                 x: 14
                 anchors.verticalCenter: parent.verticalCenter
             }
-            TextInput {
+            EditField {
                 id: input
+                selectAllOnFocus: true
                 x: field.searchLook ? 42 : 14
                 Behavior on x { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
                 width: parent.width - x - 14
@@ -167,7 +168,7 @@ Rectangle {
                 clip: true
                 autoScroll: activeFocus
                 inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
-                cursorDelegate: Rectangle { width: 2; color: Theme.bright; visible: input.cursorVisible }
+                caretColor: Theme.bright
                 Accessible.name: qsTr("Address or search")
                 // Only the address while not typing; the whole URL to edit.
                 Binding on text {
