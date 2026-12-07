@@ -22,12 +22,16 @@ Item {
 
     width: 44 * openness * factor
     height: 46
-    clip: true
+    // Cut only while narrowing: a full button is never clipped.
+    clip: width < 43.5
     visible: width > 0.5
 
+    // The glyph keeps to the cell's outer edge, so while the cell narrows
+    // it slides under the field's side and never past the end of the bar:
+    // the software renderer could leave what was drawn there behind.
     GlyphButton {
         id: button
-        x: cell.fieldOnRight ? 0 : 4
+        x: cell.fieldOnRight ? 0 : cell.width - width
         Accessible.name: cell.buttonName
         opacity: cell.openness * cell.factor
         onClicked: cell.clicked()
