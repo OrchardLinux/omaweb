@@ -16,8 +16,11 @@
 //    selects all of it, as browsers do; once focused, taps place the caret
 //    and drags select as usual.
 //
-// It only takes focus; whether the on-screen keyboard shows for it is up to
-// Omarchy A's keyboard service.
+// It never opens or closes the on-screen keyboard itself. Like the shell's
+// TextField, a tap on the focused field (its release) asks for the input
+// panel again (Qt's text input does so with activeFocusOnPress), so after
+// the keyboard was put away a tap brings it back; Omarchy A's keyboard
+// service decides what to show.
 //
 // No dependency on the theme: callers give the colours (tests load it alone).
 import QtQuick
@@ -54,7 +57,10 @@ TextInput {
 
     selectByMouse: true
     mouseSelectionMode: TextInput.SelectCharacters
-    activeFocusOnPress: !selectAllOnFocus
+    // Always: Qt asks for the input panel on the release of a tap on a
+    // focused field only with it. The address field's first, focusing tap
+    // goes to the select-all area below instead.
+    activeFocusOnPress: true
 
     cursorDelegate: Rectangle {
         id: caret

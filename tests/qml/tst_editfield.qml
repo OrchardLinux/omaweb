@@ -125,6 +125,25 @@ Item {
             verify(field.cursorPosition > 0 && field.cursorPosition < field.length)
         }
 
+        function test_tapOnFocusedFieldIsQtsOwn() {
+            // After the focusing tap, taps go to Qt's text input, which asks
+            // for the input panel again on release (as the shell's fields).
+            const field = make("example.com", true)
+            verify(field.activeFocusOnPress)
+            mouseClick(field, 20, field.height / 2)
+            verify(field.activeFocus)
+            let overlay = null
+            for (let i = 0; i < field.children.length; ++i) {
+                if (field.children[i].containsMouse !== undefined)
+                    overlay = field.children[i]
+            }
+            verify(overlay)
+            verify(!overlay.enabled)
+            mouseClick(field, 20, field.height / 2)
+            verify(field.activeFocus)
+            compare(field.selectedText, "")
+        }
+
         function test_doubleClickSelectsWord() {
             const field = make("alpha beta gamma")
             field.forceActiveFocus()
