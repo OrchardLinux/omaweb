@@ -1061,6 +1061,8 @@ void WebView::wheelEvent(QWheelEvent *event)
     // WPE takes pixels for precise devices and wheel ticks (Qt: 120 per
     // tick) otherwise.
     const QPointF delta = precise ? QPointF(pixels) : QPointF(event->angleDelta()) / 120.0;
+    if (delta.y() != 0)
+        Q_EMIT dragged(delta.y() < 0 ? 1 : -1);
     WPEEvent *wpeEvent = wpe_event_scroll_new(view, WPE_INPUT_SOURCE_MOUSE, event->timestamp(),
         keyboardModifiers(event->modifiers()), delta.x(), delta.y(), precise, FALSE, p.x(), p.y());
     wpe_view_event(view, wpeEvent);
@@ -1105,6 +1107,26 @@ void WebView::touchEvent(QTouchEvent *event)
             guint32(point.id()), p.x(), p.y());
         wpe_view_event(view, wpeEvent);
         wpe_event_unref(wpeEvent);
+    }
+
+    // Which way one finger drags (dragged()): 16 pt of travel one way.
+    if (event->type() == QEvent::TouchBegin && event->points().size() == 1) {
+        m_dragId = event->points().constFirst().id();
+        m_dragLastY = event->points().constFirst().position().y();
+        m_dragTravel = 0;
+    } else if (cancel || event->points().size() != 1) {
+        m_dragId = -1;
+    } else if (const QEventPoint &point = event->points().constFirst(); point.id() == m_dragId && m_touchIds.contains(m_dragId)) {
+        const qreal y = point.position().y();
+        const qreal step = m_dragLastY - y; // > 0: the finger moves up
+        m_dragLastY = y;
+        if ((step > 0) != (m_dragTravel > 0))
+            m_dragTravel = 0;
+        m_dragTravel += step;
+        if (qAbs(m_dragTravel) >= 16) {
+            Q_EMIT dragged(m_dragTravel > 0 ? 1 : -1);
+            m_dragTravel = 0;
+        }
     }
 
     // One finger held still for half a second: the long-press menu.

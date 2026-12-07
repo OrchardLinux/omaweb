@@ -20,8 +20,25 @@ Window {
     // need room under the bar for their rounded corners.
     readonly property real homeInset: phone && Math.max(Screen.width, Screen.height) >= 812 && !Qt.inputMethod.visible ? 28 : 8
 
+    // Phones: the bar floats over the page and collapses into a thin strip
+    // while the page is scrolled down (a finger moving up), coming back when
+    // it scrolls up or the strip is tapped. Only the bar's position and
+    // opacity animate; the page keeps its size, so nothing relayouts per
+    // frame. It stays out while typing, loading a new page or on a
+    // stand-still page (start, error).
+    property bool collapsed: false
+    readonly property bool canCollapse: phone && bar.started && !bar.editing && webPage.errorKind === ""
+    readonly property bool showStrip: collapsed && canCollapse
+
     function focusAddress() {
+        collapsed = false
         bar.focusAddress()
+    }
+
+    Connections {
+        target: webPage
+        function onDragged(direction) { window.collapsed = direction > 0 }
+        function onLoadingChanged() { if (webPage.loading) window.collapsed = false }
     }
 
     width: 414
@@ -45,7 +62,10 @@ Window {
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: window.phone ? parent.top : bar.bottom
-        anchors.bottom: window.phone ? bar.top : parent.bottom
+        anchors.bottom: parent.bottom
+        // On phones the bar floats; the page always keeps the strip's height
+        // free at the bottom (or the whole bar before there is a page).
+        anchors.bottomMargin: window.phone ? (bar.started ? bar.stripHeight : bar.height) : 0
         focus: true
         // Before the first page: the plain window.
         opacity: url === "" || url === "about:blank" ? 0 : 1
@@ -66,14 +86,19 @@ Window {
         page: webPage
         atBottom: window.phone
         bottomInset: window.homeInset
+        collapse: window.showStrip ? 1 : 0
+        Behavior on collapse { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
+        onExpandRequested: window.collapsed = false
     }
+
 
     DownloadRow {
         page: webPage
         phone: window.phone
         width: window.phone ? parent.width : 380
         x: window.phone ? 0 : parent.width - width - 12
-        y: window.phone ? bar.y - height : bar.height + 12
+        // Above whichever of bar or strip is out.
+        y: window.phone ? parent.height - bar.height + bar.shift - height : bar.height + 12
     }
 
     Popups {

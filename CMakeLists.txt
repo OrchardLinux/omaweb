@@ -51,6 +51,7 @@ if(OMAWEB_BUILD_APP)
         URI Omaweb
         VERSION 1.0
         QML_FILES
+            qml/BarCell.qml
             qml/BrowserBar.qml
             qml/BrowserWindow.qml
             qml/ButtonPair.qml
