@@ -1,9 +1,9 @@
 [Desktop Entry]
 Type=Application
-Name=Web
+Name=Omaweb
 Comment=Browse the web
 Exec=omaweb %u
-Icon=web-browser
+Icon=org.orchardlinux.Omaweb
 Categories=Network;WebBrowser;
 MimeType=x-scheme-handler/http;x-scheme-handler/https;text/html;
 Terminal=false
