@@ -6,6 +6,8 @@
 #   page.png   tests/smoke/page.html with an alert() over it
 #   tablet.png https://example.com/ on an iPad-sized screen: the bar on top
 #              (or the error page, where the runner has no network)
+#   full-xr.png, full-ipod.png  the full bar at rest on an iPhone XR- and an
+#              iPod touch-sized screen (every button whole, nothing past them)
 #   collapse-HOST-STEP.png  the phone bar held at 0, 35, 70 and 100 % of its
 #              collapse into the strip, for a host with subdomains and a
 #              path, one without, a long one and an IP address (the page
@@ -24,11 +26,17 @@ install -d -o tablet -m 700 /run/user/1000-tablet
 cat > /tmp/phone.json <<'JSON'
 { "screens": [ { "name": "phone", "x": 0, "y": 0, "width": 375, "height": 667, "logicalDpi": 96, "dpr": 2 } ] }
 JSON
+cat > /tmp/xr.json <<'JSON'
+{ "screens": [ { "name": "xr", "x": 0, "y": 0, "width": 414, "height": 896, "logicalDpi": 96, "dpr": 2 } ] }
+JSON
+cat > /tmp/ipod.json <<'JSON'
+{ "screens": [ { "name": "ipod", "x": 0, "y": 0, "width": 320, "height": 568, "logicalDpi": 96, "dpr": 2 } ] }
+JSON
 cat > /tmp/tablet.json <<'JSON'
 { "screens": [ { "name": "tablet", "x": 0, "y": 0, "width": 768, "height": 1024, "logicalDpi": 96, "dpr": 2 } ] }
 JSON
 cp /src/tests/smoke/page.html /tmp/page.html
-chmod 644 /tmp/page.html /tmp/phone.json /tmp/tablet.json
+chmod 644 /tmp/page.html /tmp/*.json
 run() {
   local shot=$1 screen=$2; shift 2
   runuser -u tablet -- env ${EXTRA_ENV:-} HOME=/home/tablet XDG_RUNTIME_DIR=/run/user/1000-tablet \
@@ -44,6 +52,8 @@ run() {
 run start.png phone
 run page.png phone "file:///tmp/page.html#alert"
 run tablet.png tablet https://example.com/
+DELAY=10 run full-xr.png xr "http://news.ycombinator.com/item?id=1"
+DELAY=10 run full-ipod.png ipod "http://news.ycombinator.com/item?id=1"
 for site in "news news.ycombinator.com/item?id=1" "plain example.com/" \
             "long a-very-long-subdomain-name.another-level.example.co.uk/some/long/path" "ip 192.168.1.10:8080/admin"; do
   name=${site%% *} address=${site#* }
