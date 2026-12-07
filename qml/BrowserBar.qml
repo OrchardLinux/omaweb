@@ -213,8 +213,28 @@ Rectangle {
                 width: prefixBox.width + domainFull + suffixBox.width
                 scale: size
                 transformOrigin: Item.Left
-                x: 14 + ((field.width - width * size) / 2 - 14) * centring
+                // The domain moves in one straight line, by the same progress
+                // as everything else, from where it rests in the full bar
+                // (the layout with every shown button at full width) to the
+                // strip's centre; the label is placed around it. The field's
+                // own edge, which the buttons push while they narrow or grow,
+                // plays no part, so the address never overshoots either way.
+                readonly property real fieldRestX: 44 * back.openness + 44 * forward.openness
+                readonly property real roomRest: Math.max(0, row.width - fieldRestX - 44 * js.openness - 44 * reload.openness - 28)
+                readonly property real domainRest: Math.min(domainText.implicitWidth, roomRest)
+                readonly property real prefixRest: Math.min(prefixText.implicitWidth, Math.max(0, roomRest - domainRest))
+                readonly property real domainStart: fieldRestX + 14 + prefixRest
+                readonly property real domainEnd: (row.width - Math.min(domainText.implicitWidth, (row.width - 28) * 14 / 12) * 12 / 14) / 2
+                readonly property real domainX: domainStart + (domainEnd - domainStart) * centring
+                x: domainX - prefixBox.width * size - field.x
 
+                // Tests: where the domain is on screen, at a held collapse.
+                Timer {
+                    running: OmawebApp.testCollapse >= 0 && label.visible
+                    interval: 3000
+                    onTriggered: console.info("omaweb test: collapse " + bar.collapse.toFixed(2) + " domain x "
+                                              + domainText.mapToItem(null, 0, 0).x.toFixed(1))
+                }
                 Item {
                     id: prefixBox
                     width: label.prefixFull * label.going

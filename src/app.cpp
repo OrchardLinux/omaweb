@@ -1,4 +1,5 @@
 #include "app.h"
+#include "fileicons.h"
 
 #include "core/address.h"
 #include "core/siteprefs.h"
@@ -201,6 +202,11 @@ void App::trimHiddenPages()
         }
     }
     updateVisibility();
+}
+
+bool App::hasIcon(const QString &nameOrMimeType)
+{
+    return !nameOrMimeType.isEmpty() && !FileIcons::lookup(nameOrMimeType).isNull();
 }
 
 } // namespace omaweb

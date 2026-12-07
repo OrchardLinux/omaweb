@@ -47,6 +47,10 @@ public:
     // The system is short of memory (GMemoryMonitor): hidden pages go.
     void memoryPressure() { m_policy.memoryPressure(); }
 
+    // Whether the icon theme has an icon for this name or MIME type (the
+    // UI then asks image://fileicons for it, else draws a line glyph).
+    Q_INVOKABLE static bool hasIcon(const QString &nameOrMimeType);
+
     // The window asks whether closing should only hide it.
     Q_INVOKABLE bool hideOnClose(QQuickWindow *window) const;
 

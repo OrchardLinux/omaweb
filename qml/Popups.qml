@@ -147,6 +147,14 @@ Item {
             popups.page.answerPermission(false)
     }
 
+    FolderListModel {
+        id: folderModel
+        folder: popups.folder !== "" ? popups.folder : popups.home
+        showDirsFirst: true
+        showDotAndDotDot: false
+        showHidden: false
+    }
+
     // --- menus ---------------------------------------------------------------
 
     Rectangle {
@@ -455,13 +463,8 @@ Item {
                 height: Math.min(contentHeight, popups.height - 32 - 28 - 19 - 6 - 46 - 6 - 6 - 12)
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
-                model: FolderListModel {
-                    id: folderModel
-                    folder: popups.folder !== "" ? popups.folder : "file:///"
-                    showDirsFirst: true
-                    showDotAndDotDot: false
-                    showHidden: false
-                }
+                // Only while browsing: a hidden picker lists no folder.
+                model: popups.kind === "files" && popups.folder !== "" ? folderModel : null
                 header: FileRow {
                     width: folderList.width
                     visible: folderModel.folder.toString() !== "file:///"

@@ -75,7 +75,9 @@ jobs:
         if: matrix.arch == 'aarch64'
         with:
           name: omaweb-pictures
-          path: packages/out/*.png
+          path: |
+            packages/out/*.png
+            packages/out/address-x.txt
           if-no-files-found: error
           retention-days: 7
 

@@ -13,7 +13,15 @@ FileIcons::FileIcons()
 
 QPixmap FileIcons::requestPixmap(const QString &id, QSize *size, const QSize &requestedSize)
 {
-    const QString name = QUrl::fromPercentEncoding(id.toUtf8());
+    const QIcon icon = lookup(QUrl::fromPercentEncoding(id.toUtf8()));
+    const QSize want = requestedSize.isValid() ? requestedSize : QSize(36, 36);
+    if (size)
+        *size = want;
+    return icon.isNull() ? QPixmap() : icon.pixmap(want);
+}
+
+QIcon FileIcons::lookup(const QString &name)
+{
     QIcon icon;
     // "folder" and the file manager are names; anything with a slash a MIME type.
     if (!name.contains(QLatin1Char('/'))) {
@@ -26,10 +34,7 @@ QPixmap FileIcons::requestPixmap(const QString &id, QSize *size, const QSize &re
                 icon = QIcon::fromTheme(mime.genericIconName());
         }
     }
-    const QSize want = requestedSize.isValid() ? requestedSize : QSize(36, 36);
-    if (size)
-        *size = want;
-    return icon.isNull() ? QPixmap() : icon.pixmap(want);
+    return icon;
 }
 
 } // namespace omaweb

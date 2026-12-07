@@ -10,7 +10,8 @@
 #              iPod touch-sized screen (every button whole, nothing past them)
 #   collapse-HOST-STEP.png  the phone bar held at 0, 35, 70 and 100 % of its
 #              collapse into the strip, for a host with subdomains and a
-#              path, one without, a long one and an IP address (the page
+#              path, one without, a long one, an IP address and a page with
+#              Back shown (the page
 #              need not load: the bar shows the address either way)
 # Fails when Omaweb does not start, a QML file reports an error, or a
 # picture is missing.
@@ -20,7 +21,13 @@ set -euo pipefail
 : "${ORCHARD_ARCH:?}"
 bash /packages/ci/prepare-pacman
 pacman -U --noconfirm /out/omaweb-*.pkg.tar.zst
-pacman -S --noconfirm --needed ttf-jetbrains-mono-nerd >/dev/null || true
+# The shell's font, and Qt's SVG support, which Omarchy A's desktop has
+# (icons are SVG).
+pacman -S --noconfirm --needed ttf-jetbrains-mono-nerd qt6-svg >/dev/null
+# The desktop entry's icon is in the package, where icon themes look.
+icon=$(sed -n 's/^Icon=//p' /usr/share/applications/org.orchardlinux.omaweb.desktop)
+test -n "$icon" && test -s "/usr/share/icons/hicolor/scalable/apps/$icon.svg" \
+  || { echo "the desktop entry's icon ($icon) is not in hicolor" >&2; exit 1; }
 useradd -m tablet 2>/dev/null || true
 install -d -o tablet -m 700 /run/user/1000-tablet
 cat > /tmp/phone.json <<'JSON'
@@ -41,7 +48,7 @@ run() {
   local shot=$1 screen=$2; shift 2
   runuser -u tablet -- env ${EXTRA_ENV:-} HOME=/home/tablet XDG_RUNTIME_DIR=/run/user/1000-tablet \
     QT_QPA_PLATFORM=offscreen:configfile=/tmp/$screen.json OMAWEB_RENDERER=software \
-    WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 OMAWEB_SCREENSHOT="/tmp/$shot" OMAWEB_SCREENSHOT_DELAY=${DELAY:-20} \
+    QT_FORCE_STDERR_LOGGING=1 WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 OMAWEB_SCREENSHOT="/tmp/$shot" OMAWEB_SCREENSHOT_DELAY=${DELAY:-20} \
     timeout -k 5 90 omaweb "$@" 2>&1 | tee "/tmp/$shot.log"
   cp "/tmp/$shot" /out/
   if grep -E 'qrc:.*(Error|error|TypeError|ReferenceError|is not a type|Cannot assign|Unable to)' "/tmp/$shot.log"; then
@@ -50,16 +57,33 @@ run() {
   fi
 }
 run start.png phone
+grep -q 'omaweb test: icon found' /tmp/start.png.log || { echo "Qt does not find the icon" >&2; exit 1; }
 run page.png phone "file:///tmp/page.html#alert"
 run tablet.png tablet https://example.com/
 DELAY=10 run full-xr.png xr "http://news.ycombinator.com/item?id=1"
 DELAY=10 run full-ipod.png ipod "http://news.ycombinator.com/item?id=1"
-for site in "news news.ycombinator.com/item?id=1" "plain example.com/" \
-            "long a-very-long-subdomain-name.another-level.example.co.uk/some/long/path" "ip 192.168.1.10:8080/admin"; do
-  name=${site%% *} address=${site#* }
-  for step in 0 35 70 100; do
-    EXTRA_ENV="OMAWEB_TEST_COLLAPSE=$(printf '0.%02d' "$step" | sed 's/^0.100$/1/')" DELAY=6 \
-      run "collapse-$name-$step.png" phone "http://$address"
+# The collapse held at five points on both phones: the pictures, and the
+# domain's x at each, which must move one way only (expanding passes the
+# same points backwards).
+: > /out/address-x.txt
+for screen in xr ipod; do
+  for site in "news news.ycombinator.com/item?id=1" "plain example.com/" \
+              "long a-very-long-subdomain-name.another-level.example.co.uk/some/long/path" "ip 192.168.1.10:8080/admin" \
+              "back file:///tmp/page.html#back"; do
+    name=${site%% *} address=${site#* }
+    case $address in *://*) ;; *) address=http://$address ;; esac
+    for step in 0 25 50 75 100; do
+      value=$(awk -v s="$step" 'BEGIN { printf "%.2f", s / 100 }')
+      EXTRA_ENV="OMAWEB_TEST_COLLAPSE=$value" DELAY=6 run "collapse-$screen-$name-$step.png" "$screen" "$address"
+      x=$(sed -n 's/.*omaweb test: collapse [0-9.]* domain x \([-0-9.]*\).*/\1/p' "/tmp/collapse-$screen-$name-$step.png.log" | tail -1)
+      echo "$screen $name $step ${x:-none}" | tee -a /out/address-x.txt
+    done
   done
 done
+awk '{ key = $1 " " $2; if ($4 == "none") { print "no domain x for " $0; bad = 1; next }
+       if (key in last) { d = $4 - last[key]; if (d * dir[key] < -0.5) { print "not one way: " key " at " $3 " %"; bad = 1 }
+                          if (d > 0.5) dir[key] = 1; else if (d < -0.5) dir[key] = -1 }
+       else dir[key] = 0
+       last[key] = $4 }
+     END { exit bad }' /out/address-x.txt
 ls -l /out/*.png

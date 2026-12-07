@@ -10,6 +10,8 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QIcon>
+#include <QStandardPaths>
 #include <QQmlApplicationEngine>
 #include <QQuickWindow>
 #include <QTimer>
@@ -117,6 +119,21 @@ int main(int argc, char **argv)
     // Tests (CI's smoke run): OMAWEB_SCREENSHOT=FILE saves the first window
     // OMAWEB_SCREENSHOT_DELAY seconds (default 10) after start, then quits.
     if (const QString shot = qEnvironmentVariable("OMAWEB_SCREENSHOT"); !shot.isEmpty()) {
+        // ... and says whether its desktop entry's icon is found (in
+        // hicolor where no icon theme is set, as headless).
+        fprintf(stderr, "omaweb test: icon theme '%s', paths %s\n", qPrintable(QIcon::themeName()),
+            qPrintable(QIcon::themeSearchPaths().join(QLatin1Char(':'))));
+        // Headless there is no desktop platform theme to name the XDG icon
+        // directories; add them as it does.
+        QStringList paths = QIcon::themeSearchPaths();
+        for (const QString &dir : QStandardPaths::standardLocations(QStandardPaths::GenericDataLocation))
+            if (!paths.contains(dir + QLatin1String("/icons")))
+                paths.append(dir + QLatin1String("/icons"));
+        QIcon::setThemeSearchPaths(paths);
+        if (QIcon::themeName().isEmpty())
+            QIcon::setThemeName(QStringLiteral("hicolor"));
+        fprintf(stderr, "omaweb test: icon %s\n",
+            QIcon::fromTheme(QStringLiteral("org.orchardlinux.omaweb")).isNull() ? "missing" : "found");
         const int delay = qEnvironmentVariableIsSet("OMAWEB_SCREENSHOT_DELAY") ? qEnvironmentVariableIntValue("OMAWEB_SCREENSHOT_DELAY") : 10;
         QTimer::singleShot(delay * 1000, &app, [shot] {
             int status = 1;
