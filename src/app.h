@@ -41,8 +41,9 @@ public:
         return ok ? qBound(0.0, value, 1.0) : -1.0;
     }
 
-    // Handles a command line, our own or a forwarded one.
-    SingleInstance::Reply handle(const QStringList &arguments);
+    // Handles a command line, our own or a forwarded one, with the XDG
+    // activation token of the launch it came from (empty: none).
+    SingleInstance::Reply handle(const QStringList &arguments, const QString &activationToken = {});
 
     // The system is short of memory (GMemoryMonitor): hidden pages go.
     void memoryPressure() { m_policy.memoryPressure(); }
@@ -75,6 +76,7 @@ private:
     ResidentPolicy m_policy;
     QPointer<QQuickWindow> m_main;
     QList<QPointer<QQuickWindow>> m_windows;
+    QString m_activationToken; // the current launch's, for present()
 };
 
 } // namespace omaweb

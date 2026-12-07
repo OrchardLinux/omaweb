@@ -1,4 +1,6 @@
 #include "app.h"
+
+#include <utility>
 #include "fileicons.h"
 
 #include "core/address.h"
@@ -51,8 +53,9 @@ bool App::hideOnClose(QQuickWindow *window) const
     return m_policy.resident() && window == m_main;
 }
 
-SingleInstance::Reply App::handle(const QStringList &arguments)
+SingleInstance::Reply App::handle(const QStringList &arguments, const QString &activationToken)
 {
+    m_activationToken = activationToken;
     QString error;
     const std::optional<Options> parsed = parseOptions(arguments, &error);
     if (!parsed)
@@ -130,9 +133,30 @@ QQuickWindow *App::ensureMainWindow()
 
 void App::present(QQuickWindow *window)
 {
+    // On Wayland only the compositor raises a window, and labwc does it for
+    // a launch's xdg-activation token: Qt's requestActivate() hands the
+    // compositor the one in XDG_ACTIVATION_TOKEN (and clears it). A cold
+    // start has the launcher's there already; a forwarded launch's comes over
+    // the hand-over socket. It is asked again once the window has drawn its
+    // first frame, for a window that was not mapped yet.
+    const QString token = std::exchange(m_activationToken, QString());
+    auto activate = [window, token] {
+        if (!token.isEmpty())
+            qputenv("XDG_ACTIVATION_TOKEN", token.toUtf8());
+        window->raise();
+        window->requestActivate();
+    };
+    const bool wasShown = window->isVisible();
     window->showMaximized();
-    window->raise();
-    window->requestActivate();
+    activate();
+    if (!wasShown && !token.isEmpty()) {
+        auto *connection = new QMetaObject::Connection;
+        *connection = connect(window, &QQuickWindow::frameSwapped, this, [activate, connection] {
+            QObject::disconnect(*connection);
+            delete connection;
+            activate();
+        }, Qt::QueuedConnection);
+    }
 }
 
 void App::openInMain(const QString &uri)
@@ -144,12 +168,15 @@ void App::openInMain(const QString &uri)
     WebView *view = viewOf(window);
     if (!view)
         return;
-    // An empty window shows the bare field, not focused: the keyboard
-    // comes up only when the field is tapped (the launcher's rule).
+    // An empty window opens with the address field focused. Omaweb only
+    // focuses it; Omarchy A's keyboard service decides to show the
+    // on-screen keyboard for a focused text field.
     if (!uri.isEmpty())
         view->load(uri);
     else if (view->trimmed())
         view->restore();
+    else if (view->url().isEmpty() || view->url() == QLatin1String("about:blank"))
+        QMetaObject::invokeMethod(window, "focusAddress");
 }
 
 void App::openNewWindow(const QString &uri)
@@ -165,6 +192,8 @@ void App::openNewWindow(const QString &uri)
     present(window);
     if (WebView *view = viewOf(window); view && !uri.isEmpty())
         view->load(uri);
+    else
+        QMetaObject::invokeMethod(window, "focusAddress");
 }
 
 void App::quitAll()

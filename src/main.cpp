@@ -68,8 +68,11 @@ int main(int argc, char **argv)
 
     // A running browser takes the command line: no window system, no WebKit
     // in this process.
+    // The launcher's XDG activation token (xdg-activation-v1): the running
+    // browser needs it to come to the front for this launch.
+    const QString activationToken = qEnvironmentVariable("XDG_ACTIVATION_TOKEN");
     omaweb::SingleInstance instance;
-    if (const auto reply = instance.forward(arguments)) {
+    if (const auto reply = instance.forward(arguments, 3000, activationToken)) {
         print(reply->output, reply->exitCode ? stderr : stdout);
         return reply->exitCode;
     }
@@ -97,9 +100,9 @@ int main(int argc, char **argv)
     omaweb::App omawebApp(&engine, &browser);
     omaweb::App::setInstance(&omawebApp);
 
-    if (!instance.listen([&omawebApp](const QStringList &forwarded) { return omawebApp.handle(forwarded); })) {
+    if (!instance.listen([&omawebApp](const QStringList &forwarded, const QString &token) { return omawebApp.handle(forwarded, token); })) {
         // Another omaweb started at the same moment and won.
-        if (const auto reply = instance.forward(arguments)) {
+        if (const auto reply = instance.forward(arguments, 3000, activationToken)) {
             print(reply->output, reply->exitCode ? stderr : stdout);
             return reply->exitCode;
         }
@@ -111,7 +114,7 @@ int main(int argc, char **argv)
     if (memoryMonitor)
         g_signal_connect(memoryMonitor, "low-memory-warning", G_CALLBACK(onLowMemory), &omawebApp);
 
-    const omaweb::SingleInstance::Reply reply = omawebApp.handle(arguments);
+    const omaweb::SingleInstance::Reply reply = omawebApp.handle(arguments, activationToken);
     print(reply.output, reply.exitCode ? stderr : stdout);
     if (reply.exitCode)
         return reply.exitCode;
