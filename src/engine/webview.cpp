@@ -5,6 +5,7 @@
 #include "browserengine.h"
 
 #include <EGL/egl.h>
+#include <libpsl.h>
 
 #include <QClipboard>
 #include <QCursor>
@@ -1313,6 +1314,40 @@ QVariant WebView::inputMethodQuery(Qt::InputMethodQuery query) const
 QString WebView::displayUrl() const
 {
     return displayAddress(url());
+}
+
+namespace {
+
+// The host's registrable domain from the public-suffix list (libpsl, which
+// WebKit's network stack uses too); without the list, a safe guess.
+QString registrableDomain(const QString &host)
+{
+    if (host.isEmpty() || isIpAddress(host))
+        return host;
+    static psl_ctx_t *list = psl_latest(nullptr);
+    if (!list)
+        return fallbackRegistrableDomain(host);
+    const QByteArray bytes = host.toUtf8();
+    // Points into bytes; null when the host is itself a public suffix.
+    const char *domain = psl_registrable_domain(list, bytes.constData());
+    return domain ? QString::fromUtf8(domain) : host;
+}
+
+} // namespace
+
+QString WebView::addressPrefix() const
+{
+    return splitDisplayAddress(displayUrl(), registrableDomain(siteHost())).prefix;
+}
+
+QString WebView::addressDomain() const
+{
+    return splitDisplayAddress(displayUrl(), registrableDomain(siteHost())).domain;
+}
+
+QString WebView::addressSuffix() const
+{
+    return splitDisplayAddress(displayUrl(), registrableDomain(siteHost())).suffix;
 }
 
 void WebView::setError(const QString &kind, const QString &host, const QString &detail)

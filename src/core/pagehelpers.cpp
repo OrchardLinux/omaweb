@@ -3,6 +3,7 @@
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QHostAddress>
 #include <QStandardPaths>
 #include <QUrl>
 #include <QXmlStreamReader>
@@ -148,6 +149,60 @@ QString displayAddress(const QString &uri)
     if (text.endsWith(QLatin1Char('/')) && text.indexOf(QLatin1Char('/')) == text.size() - 1)
         text.chop(1);
     return text;
+}
+
+bool isIpAddress(const QString &host)
+{
+    QString bare = host;
+    if (bare.startsWith(QLatin1Char('[')) && bare.endsWith(QLatin1Char(']')))
+        bare = bare.mid(1, bare.size() - 2);
+    return !QHostAddress(bare).isNull();
+}
+
+QString fallbackRegistrableDomain(const QString &host)
+{
+    if (host.isEmpty() || isIpAddress(host))
+        return host;
+    const QStringList labels = host.split(QLatin1Char('.'), Qt::SkipEmptyParts);
+    if (labels.size() <= 2)
+        return host;
+    static const QStringList secondLevels{QStringLiteral("co"), QStringLiteral("com"), QStringLiteral("net"), QStringLiteral("org"),
+        QStringLiteral("gov"), QStringLiteral("edu"), QStringLiteral("ac"), QStringLiteral("or"), QStringLiteral("ne"),
+        QStringLiteral("go"), QStringLiteral("gob"), QStringLiteral("mil")};
+    const int keep = labels.last().size() == 2 && secondLevels.contains(labels.at(labels.size() - 2).toLower()) ? 3 : 2;
+    return labels.mid(labels.size() - keep).join(QLatin1Char('.'));
+}
+
+AddressParts splitDisplayAddress(const QString &display, const QString &registrableDomain)
+{
+    AddressParts parts;
+    // Not a web address (file:///...): one piece.
+    if (display.contains(QLatin1String("://"))) {
+        parts.domain = display;
+        return parts;
+    }
+    int hostEnd = display.size();
+    if (display.startsWith(QLatin1Char('['))) {
+        const int close = display.indexOf(QLatin1Char(']'));
+        hostEnd = close >= 0 ? close + 1 : display.size();
+    } else {
+        for (const QChar c : {QLatin1Char('/'), QLatin1Char('?'), QLatin1Char('#'), QLatin1Char(':')}) {
+            const int at = display.indexOf(c);
+            if (at >= 0 && at < hostEnd)
+                hostEnd = at;
+        }
+    }
+    const QString host = display.left(hostEnd);
+    parts.suffix = display.mid(hostEnd);
+    const QString domain = registrableDomain.toLower();
+    const int cut = host.size() - domain.size();
+    if (!domain.isEmpty() && !isIpAddress(host) && cut > 0 && host.toLower().endsWith(domain) && host.at(cut - 1) == QLatin1Char('.')) {
+        parts.prefix = host.left(cut);
+        parts.domain = host.mid(cut);
+    } else {
+        parts.domain = host;
+    }
+    return parts;
 }
 
 } // namespace omaweb

@@ -6,6 +6,10 @@
 #   page.png   tests/smoke/page.html with an alert() over it
 #   tablet.png https://example.com/ on an iPad-sized screen: the bar on top
 #              (or the error page, where the runner has no network)
+#   collapse-HOST-STEP.png  the phone bar held at 0, 35, 70 and 100 % of its
+#              collapse into the strip, for a host with subdomains and a
+#              path, one without, a long one and an IP address (the page
+#              need not load: the bar shows the address either way)
 # Fails when Omaweb does not start, a QML file reports an error, or a
 # picture is missing.
 #
@@ -27,9 +31,9 @@ cp /src/tests/smoke/page.html /tmp/page.html
 chmod 644 /tmp/page.html /tmp/phone.json /tmp/tablet.json
 run() {
   local shot=$1 screen=$2; shift 2
-  runuser -u tablet -- env HOME=/home/tablet XDG_RUNTIME_DIR=/run/user/1000-tablet \
+  runuser -u tablet -- env ${EXTRA_ENV:-} HOME=/home/tablet XDG_RUNTIME_DIR=/run/user/1000-tablet \
     QT_QPA_PLATFORM=offscreen:configfile=/tmp/$screen.json OMAWEB_RENDERER=software \
-    WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 OMAWEB_SCREENSHOT="/tmp/$shot" OMAWEB_SCREENSHOT_DELAY=20 \
+    WEBKIT_DISABLE_SANDBOX_THIS_IS_DANGEROUS=1 OMAWEB_SCREENSHOT="/tmp/$shot" OMAWEB_SCREENSHOT_DELAY=${DELAY:-20} \
     timeout -k 5 90 omaweb "$@" 2>&1 | tee "/tmp/$shot.log"
   cp "/tmp/$shot" /out/
   if grep -E 'qrc:.*(Error|error|TypeError|ReferenceError|is not a type|Cannot assign|Unable to)' "/tmp/$shot.log"; then
@@ -40,4 +44,12 @@ run() {
 run start.png phone
 run page.png phone "file:///tmp/page.html#alert"
 run tablet.png tablet https://example.com/
+for site in "news news.ycombinator.com/item?id=1" "plain example.com/" \
+            "long a-very-long-subdomain-name.another-level.example.co.uk/some/long/path" "ip 192.168.1.10:8080/admin"; do
+  name=${site%% *} address=${site#* }
+  for step in 0 35 70 100; do
+    EXTRA_ENV="OMAWEB_TEST_COLLAPSE=$(printf '0.%02d' "$step" | sed 's/^0.100$/1/')" DELAY=6 \
+      run "collapse-$name-$step.png" phone "http://$address"
+  done
+done
 ls -l /out/*.png
