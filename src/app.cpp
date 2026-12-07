@@ -143,12 +143,12 @@ void App::openInMain(const QString &uri)
     WebView *view = viewOf(window);
     if (!view)
         return;
+    // An empty window shows the bare field, not focused: the keyboard
+    // comes up only when the field is tapped (the launcher's rule).
     if (!uri.isEmpty())
         view->load(uri);
     else if (view->trimmed())
         view->restore();
-    else if (view->url().isEmpty() || view->url() == QLatin1String("about:blank"))
-        QMetaObject::invokeMethod(window, "focusAddress");
 }
 
 void App::openNewWindow(const QString &uri)
@@ -164,8 +164,6 @@ void App::openNewWindow(const QString &uri)
     present(window);
     if (WebView *view = viewOf(window); view && !uri.isEmpty())
         view->load(uri);
-    else
-        QMetaObject::invokeMethod(window, "focusAddress");
 }
 
 void App::quitAll()

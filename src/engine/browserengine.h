@@ -45,6 +45,7 @@ public:
     FilterCache *filter() const { return m_filter.get(); }
     WebKitUserContentFilter *compiledFilter() const;
     JavaScriptPrefs &javascript() { return m_javascript; }
+    SitePermissions &permissions() { return m_permissions; }
 
     // About 1 GiB of RAM or less: no back/forward page cache.
     static bool lowMemoryDevice();
@@ -67,6 +68,7 @@ private:
     std::unique_ptr<WebKitFilterStore> m_filterStore;
     std::unique_ptr<FilterCache> m_filter;
     JavaScriptPrefs m_javascript;
+    SitePermissions m_permissions;
 };
 
 } // namespace omaweb

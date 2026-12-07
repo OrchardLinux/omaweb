@@ -1,12 +1,24 @@
 #include "webview.h"
 
 #include "../core/address.h"
+#include "../core/pagehelpers.h"
 #include "browserengine.h"
 
 #include <EGL/egl.h>
 
+#include <QClipboard>
 #include <QCursor>
+#include <QDBusConnection>
+#include <QDBusMessage>
+#include <QDesktopServices>
+#include <QDir>
+#include <QFileInfo>
 #include <QGuiApplication>
+#include <QImage>
+#include <QLineF>
+#include <QMimeDatabase>
+#include <QStandardPaths>
+#include <QUrl>
 #include <QInputMethod>
 #include <QOpenGLContext>
 #include <QOpenGLFunctions>
@@ -17,6 +29,7 @@
 #include <QSGRendererInterface>
 #include <QSGSimpleTextureNode>
 #include <QSGTexture>
+#include <QTemporaryDir>
 #include <QTouchEvent>
 #include <QtMath>
 
@@ -70,6 +83,34 @@ WPEModifiers pointerModifiers(Qt::MouseButtons buttons, Qt::KeyboardModifiers mo
     if (buttons & Qt::RightButton)
         result |= WPE_MODIFIER_POINTER_BUTTON3;
     return static_cast<WPEModifiers>(result);
+}
+
+// The short code an error page shows for a failed load, in the form other
+// browsers use; the engine's own message where there is no such code.
+QString loadErrorCode(const GError *error)
+{
+    if (!error)
+        return {};
+    if (error->domain == G_RESOLVER_ERROR)
+        return QStringLiteral("net::ERR_NAME_NOT_RESOLVED");
+    if (error->domain == G_IO_ERROR) {
+        switch (error->code) {
+        case G_IO_ERROR_CONNECTION_REFUSED: return QStringLiteral("net::ERR_CONNECTION_REFUSED");
+        case G_IO_ERROR_TIMED_OUT: return QStringLiteral("net::ERR_TIMED_OUT");
+        case G_IO_ERROR_HOST_UNREACHABLE: return QStringLiteral("net::ERR_ADDRESS_UNREACHABLE");
+        case G_IO_ERROR_NETWORK_UNREACHABLE: return QStringLiteral("net::ERR_INTERNET_DISCONNECTED");
+        case G_IO_ERROR_CONNECTION_CLOSED:
+        case G_IO_ERROR_BROKEN_PIPE: return QStringLiteral("net::ERR_CONNECTION_CLOSED");
+        default: break;
+        }
+    }
+    if (error->domain == G_TLS_ERROR)
+        return QStringLiteral("net::ERR_SSL_PROTOCOL_ERROR");
+    if (g_error_matches(error, WEBKIT_NETWORK_ERROR, WEBKIT_NETWORK_ERROR_UNKNOWN_PROTOCOL))
+        return QStringLiteral("net::ERR_UNKNOWN_URL_SCHEME");
+    if (g_error_matches(error, WEBKIT_NETWORK_ERROR, WEBKIT_NETWORK_ERROR_FILE_DOES_NOT_EXIST))
+        return QStringLiteral("net::ERR_FILE_NOT_FOUND");
+    return QString::fromUtf8(error->message);
 }
 
 guint wpeButton(Qt::MouseButton button)
@@ -234,6 +275,9 @@ WebView::WebView(QQuickItem *parent)
     setAcceptedMouseButtons(Qt::AllButtons);
     setAcceptHoverEvents(true);
     setAcceptTouchEvents(true);
+    m_longPressTimer.setSingleShot(true);
+    m_longPressTimer.setInterval(500);
+    connect(&m_longPressTimer, &QTimer::timeout, this, &WebView::longPress);
 }
 
 WebView::~WebView()
@@ -516,6 +560,11 @@ void WebView::destroyWebView()
 {
     if (!m_webView)
         return;
+    closePopups();
+    releaseDownload();
+    g_clear_object(&m_certificate);
+    if (auto *engine = BrowserEngine::instance(); engine && engine->networkSession())
+        g_signal_handlers_disconnect_by_data(engine->networkSession(), this);
     g_signal_handlers_disconnect_by_data(m_webView, this);
     g_signal_handlers_disconnect_by_data(webkit_web_view_get_back_forward_list(m_webView), this);
     WPEView *view = wpeView();
@@ -537,6 +586,17 @@ void WebView::connectSignals()
     g_signal_connect(m_webView, "load-failed", G_CALLBACK(onLoadFailed), this);
     g_signal_connect(m_webView, "create", G_CALLBACK(onCreate), this);
     g_signal_connect(m_webView, "web-process-terminated", G_CALLBACK(onWebProcessTerminated), this);
+    g_signal_connect(m_webView, "load-failed-with-tls-errors", G_CALLBACK(onLoadFailedWithTlsErrors), this);
+    g_signal_connect(m_webView, "show-option-menu", G_CALLBACK(onShowOptionMenu), this);
+    g_signal_connect(m_webView, "script-dialog", G_CALLBACK(onScriptDialog), this);
+    g_signal_connect(m_webView, "authenticate", G_CALLBACK(onAuthenticate), this);
+    g_signal_connect(m_webView, "run-file-chooser", G_CALLBACK(onRunFileChooser), this);
+    g_signal_connect(m_webView, "permission-request", G_CALLBACK(onPermissionRequest), this);
+    g_signal_connect(m_webView, "query-permission-state", G_CALLBACK(onQueryPermissionState), this);
+    g_signal_connect(m_webView, "show-notification", G_CALLBACK(onShowNotification), this);
+    g_signal_connect(m_webView, "context-menu", G_CALLBACK(onContextMenu), this);
+    if (auto *engine = BrowserEngine::instance(); engine && engine->networkSession())
+        g_signal_connect(engine->networkSession(), "download-started", G_CALLBACK(onDownloadStarted), this);
     g_signal_connect_swapped(m_webView, "notify::uri", G_CALLBACK(+[](WebView *self) {
         Q_EMIT self->urlChanged();
         Q_EMIT self->javascriptChanged();
@@ -555,9 +615,13 @@ gboolean WebView::onDecidePolicy(WebKitWebView *, WebKitPolicyDecision *decision
     if (type != WEBKIT_POLICY_DECISION_TYPE_RESPONSE)
         return FALSE;
     auto *response = WEBKIT_RESPONSE_POLICY_DECISION(decision);
-    if (!webkit_response_policy_decision_is_main_frame_main_resource(response)
-        || !webkit_response_policy_decision_is_mime_type_supported(response))
+    if (!webkit_response_policy_decision_is_main_frame_main_resource(response))
         return FALSE;
+    // What WebKit cannot show is saved instead (the download row).
+    if (!webkit_response_policy_decision_is_mime_type_supported(response)) {
+        webkit_policy_decision_download(decision);
+        return TRUE;
+    }
     // Also after redirects: the destination's settings apply before the
     // document parses its subresources.
     const QString host = omaweb::siteHost(QString::fromUtf8(
@@ -569,7 +633,10 @@ gboolean WebView::onDecidePolicy(WebKitWebView *, WebKitPolicyDecision *decision
 
 void WebView::onLoadChanged(WebKitWebView *, WebKitLoadEvent event, WebView *self)
 {
-    if (event == WEBKIT_LOAD_COMMITTED) {
+    if (event == WEBKIT_LOAD_STARTED) {
+        self->setError({});
+        self->closePopups();
+    } else if (event == WEBKIT_LOAD_COMMITTED) {
         // A back/forward-cache restore commits without a network response.
         self->applyFilter(self->siteHost());
         Q_EMIT self->javascriptChanged();
@@ -581,8 +648,19 @@ void WebView::onLoadChanged(WebKitWebView *, WebKitLoadEvent event, WebView *sel
 
 gboolean WebView::onLoadFailed(WebKitWebView *, WebKitLoadEvent, const char *uri, GError *error, WebView *self)
 {
-    Q_EMIT self->loadFailed(QString::fromUtf8(uri), QString::fromUtf8(error ? error->message : ""));
-    return FALSE;
+    // Stopped by the person, or turned into a download: no error page.
+    if (error && (g_error_matches(error, WEBKIT_NETWORK_ERROR, WEBKIT_NETWORK_ERROR_CANCELLED)
+            || g_error_matches(error, WEBKIT_POLICY_ERROR, WEBKIT_POLICY_ERROR_FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE)))
+        return FALSE;
+    const QString failed = QString::fromUtf8(uri);
+    Q_EMIT self->loadFailed(failed, QString::fromUtf8(error ? error->message : ""));
+    // The shell's error page replaces WebKit's own.
+    GNetworkMonitor *monitor = g_network_monitor_get_default();
+    if (monitor && !g_network_monitor_get_network_available(monitor))
+        self->setError(QStringLiteral("offline"), omaweb::siteHost(failed));
+    else
+        self->setError(QStringLiteral("unreachable"), omaweb::siteHost(failed), loadErrorCode(error));
+    return TRUE;
 }
 
 WebKitWebView *WebView::onCreate(WebKitWebView *webView, WebKitNavigationAction *action, WebView *)
@@ -1026,11 +1104,48 @@ void WebView::touchEvent(QTouchEvent *event)
         wpe_view_event(view, wpeEvent);
         wpe_event_unref(wpeEvent);
     }
+
+    // One finger held still for half a second: the long-press menu.
+    if (event->type() == QEvent::TouchBegin && event->points().size() == 1) {
+        m_longPressId = event->points().constFirst().id();
+        m_longPressStart = event->points().constFirst().position();
+        m_longPressTimer.start();
+    } else if (cancel || event->points().size() != 1 || event->type() == QEvent::TouchEnd) {
+        m_longPressTimer.stop();
+    } else if (m_longPressTimer.isActive()) {
+        const QEventPoint &point = event->points().constFirst();
+        if (point.id() != m_longPressId || point.state() == QEventPoint::Released
+            || QLineF(point.position(), m_longPressStart).length() > 12)
+            m_longPressTimer.stop();
+    }
     event->accept();
+}
+
+void WebView::longPress()
+{
+    WPEView *view = wpeView();
+    if (!view || !m_touchIds.contains(m_longPressId))
+        return;
+    // WebKit forgets the touch (no tap, no scroll follows), then gets a
+    // secondary click where the finger is: its context-menu signal says
+    // what is under it (onContextMenu).
+    m_touchIds.remove(m_longPressId);
+    const QPointF p = m_longPressStart;
+    WPEEvent *cancel = wpe_event_touch_new(WPE_EVENT_TOUCH_CANCEL, view, WPE_INPUT_SOURCE_TOUCHSCREEN, 0,
+        static_cast<WPEModifiers>(0), guint32(m_longPressId), p.x(), p.y());
+    wpe_view_event(view, cancel);
+    wpe_event_unref(cancel);
+    for (WPEEventType type : {WPE_EVENT_POINTER_DOWN, WPE_EVENT_POINTER_UP}) {
+        WPEEvent *click = wpe_event_pointer_button_new(type, view, WPE_INPUT_SOURCE_MOUSE, 0,
+            static_cast<WPEModifiers>(0), WPE_BUTTON_SECONDARY, p.x(), p.y(), type == WPE_EVENT_POINTER_DOWN ? 1 : 0);
+        wpe_view_event(view, click);
+        wpe_event_unref(click);
+    }
 }
 
 void WebView::touchUngrabEvent()
 {
+    m_longPressTimer.stop();
     // Another item took the touch: WebKit sees every point it knows of
     // cancelled.
     WPEView *view = wpeView();
@@ -1164,6 +1279,593 @@ QVariant WebView::inputMethodQuery(Qt::InputMethodQuery query) const
     default:
         return QQuickItem::inputMethodQuery(query);
     }
+}
+
+// --- pop-ups ----------------------------------------------------------------
+//
+// WebKit's WPE port draws no dialogs of its own: each request below is kept
+// (with a reference) until the designed UI answers it.
+
+QString WebView::displayUrl() const
+{
+    return displayAddress(url());
+}
+
+void WebView::setError(const QString &kind, const QString &host, const QString &detail)
+{
+    if (kind.isEmpty())
+        g_clear_object(&m_certificate);
+    if (kind == m_errorKind && host == m_errorHost && detail == m_errorDetail)
+        return;
+    m_errorKind = kind;
+    m_errorHost = host;
+    m_errorDetail = detail;
+    Q_EMIT errorChanged();
+}
+
+void WebView::closePopups()
+{
+    if (m_optionMenu) {
+        WebKitOptionMenu *menu = std::exchange(m_optionMenu, nullptr);
+        g_signal_handlers_disconnect_by_data(menu, this);
+        webkit_option_menu_close(menu);
+        g_object_unref(menu);
+        Q_EMIT optionMenuClosed();
+    }
+    if (m_scriptDialog) {
+        // A page that navigates away leaves its dialog unanswered: cancel.
+        webkit_script_dialog_close(m_scriptDialog);
+        webkit_script_dialog_unref(std::exchange(m_scriptDialog, nullptr));
+        Q_EMIT scriptDialogClosed();
+    }
+    if (m_authentication) {
+        webkit_authentication_request_cancel(m_authentication);
+        g_object_unref(std::exchange(m_authentication, nullptr));
+        Q_EMIT authenticationClosed();
+    }
+    if (m_fileChooser) {
+        webkit_file_chooser_request_cancel(m_fileChooser);
+        g_object_unref(std::exchange(m_fileChooser, nullptr));
+        Q_EMIT fileChooserClosed();
+    }
+    if (m_permission) {
+        // Not answered: refused this time, and asked again next time.
+        webkit_permission_request_deny(m_permission);
+        g_object_unref(std::exchange(m_permission, nullptr));
+        Q_EMIT permissionClosed();
+    }
+}
+
+gboolean WebView::onLoadFailedWithTlsErrors(WebKitWebView *, const char *failingUri, GTlsCertificate *certificate,
+    GTlsCertificateFlags errors, WebView *self)
+{
+    if (self->m_certificate)
+        g_object_unref(self->m_certificate);
+    self->m_certificate = G_TLS_CERTIFICATE(g_object_ref(certificate));
+    self->m_certificateUri = QString::fromUtf8(failingUri);
+    // Set after the certificate: setError clears it only for "no error".
+    self->m_errorKind.clear();
+    self->setError(QStringLiteral("certificate"), omaweb::siteHost(self->m_certificateUri), certificateErrorCode(unsigned(errors)));
+    return TRUE;
+}
+
+void WebView::continueAnyway()
+{
+    auto *engine = BrowserEngine::instance();
+    if (!m_webView || !engine || !m_certificate || m_errorKind != QLatin1String("certificate"))
+        return;
+    const QUrl target(m_certificateUri);
+    webkit_network_session_allow_tls_certificate_for_host(engine->networkSession(), m_certificate,
+        target.host(QUrl::FullyEncoded).toUtf8().constData());
+    const QString uri = m_certificateUri;
+    setError({});
+    load(uri);
+}
+
+void WebView::leaveErrorPage()
+{
+    setError({});
+    if (canGoBack())
+        goBack();
+    else if (m_webView)
+        webkit_web_view_load_uri(m_webView, "about:blank");
+}
+
+// <select>: WebKit asks for its list as a menu. (A <select multiple> is
+// drawn inside the page as a list box by WebKit and never asks.)
+gboolean WebView::onShowOptionMenu(WebKitWebView *, WebKitOptionMenu *menu, WebKitRectangle *, WebView *self)
+{
+    if (self->m_optionMenu) {
+        g_signal_handlers_disconnect_by_data(self->m_optionMenu, self);
+        g_object_unref(self->m_optionMenu);
+    }
+    self->m_optionMenu = WEBKIT_OPTION_MENU(g_object_ref(menu));
+    g_signal_connect_swapped(menu, "close", G_CALLBACK(+[](WebView *view) {
+        if (!view->m_optionMenu)
+            return;
+        g_signal_handlers_disconnect_by_data(view->m_optionMenu, view);
+        g_object_unref(std::exchange(view->m_optionMenu, nullptr));
+        Q_EMIT view->optionMenuClosed();
+    }), self);
+    QVariantList items;
+    const guint count = webkit_option_menu_get_n_items(menu);
+    for (guint i = 0; i < count; ++i) {
+        WebKitOptionMenuItem *item = webkit_option_menu_get_item(menu, i);
+        items.append(QVariantMap{
+            {QStringLiteral("label"), QString::fromUtf8(webkit_option_menu_item_get_label(item))},
+            {QStringLiteral("enabled"), bool(webkit_option_menu_item_is_enabled(item))},
+            {QStringLiteral("selected"), bool(webkit_option_menu_item_is_selected(item))},
+            {QStringLiteral("group"), bool(webkit_option_menu_item_is_group_label(item))},
+        });
+    }
+    Q_EMIT self->optionMenuRequested(items);
+    return TRUE;
+}
+
+void WebView::chooseOption(int index)
+{
+    if (!m_optionMenu)
+        return;
+    if (index >= 0 && guint(index) < webkit_option_menu_get_n_items(m_optionMenu))
+        webkit_option_menu_activate_item(m_optionMenu, guint(index));
+    closeOptionMenu();
+}
+
+void WebView::closeOptionMenu()
+{
+    if (!m_optionMenu)
+        return;
+    WebKitOptionMenu *menu = std::exchange(m_optionMenu, nullptr);
+    g_signal_handlers_disconnect_by_data(menu, this);
+    webkit_option_menu_close(menu);
+    g_object_unref(menu);
+    Q_EMIT optionMenuClosed();
+}
+
+// alert(), confirm(), prompt() and "leave this page?".
+gboolean WebView::onScriptDialog(WebKitWebView *, WebKitScriptDialog *dialog, WebView *self)
+{
+    if (self->m_scriptDialog) {
+        webkit_script_dialog_close(dialog); // one at a time
+        return TRUE;
+    }
+    self->m_scriptDialog = webkit_script_dialog_ref(dialog);
+    QString kind;
+    switch (webkit_script_dialog_get_dialog_type(dialog)) {
+    case WEBKIT_SCRIPT_DIALOG_ALERT: kind = QStringLiteral("alert"); break;
+    case WEBKIT_SCRIPT_DIALOG_CONFIRM: kind = QStringLiteral("confirm"); break;
+    case WEBKIT_SCRIPT_DIALOG_PROMPT: kind = QStringLiteral("prompt"); break;
+    case WEBKIT_SCRIPT_DIALOG_BEFORE_UNLOAD_CONFIRM: kind = QStringLiteral("leave"); break;
+    }
+    const QString defaultText = kind == QLatin1String("prompt")
+        ? QString::fromUtf8(webkit_script_dialog_prompt_get_default_text(dialog)) : QString();
+    Q_EMIT self->scriptDialogRequested(kind, self->siteHost(), QString::fromUtf8(webkit_script_dialog_get_message(dialog)), defaultText);
+    return TRUE;
+}
+
+void WebView::answerScriptDialog(bool accepted, const QString &text)
+{
+    if (!m_scriptDialog)
+        return;
+    WebKitScriptDialog *dialog = std::exchange(m_scriptDialog, nullptr);
+    switch (webkit_script_dialog_get_dialog_type(dialog)) {
+    case WEBKIT_SCRIPT_DIALOG_CONFIRM:
+    case WEBKIT_SCRIPT_DIALOG_BEFORE_UNLOAD_CONFIRM:
+        webkit_script_dialog_confirm_set_confirmed(dialog, accepted);
+        break;
+    case WEBKIT_SCRIPT_DIALOG_PROMPT:
+        // Cancel answers null: the text is set only when accepted.
+        if (accepted)
+            webkit_script_dialog_prompt_set_text(dialog, text.toUtf8().constData());
+        break;
+    default:
+        break;
+    }
+    webkit_script_dialog_close(dialog);
+    webkit_script_dialog_unref(dialog);
+    Q_EMIT scriptDialogClosed();
+}
+
+// HTTP sign-in (Basic, Digest and the like). Certificate and PIN requests
+// are left to WebKit, which refuses them.
+gboolean WebView::onAuthenticate(WebKitWebView *, WebKitAuthenticationRequest *request, WebView *self)
+{
+    switch (webkit_authentication_request_get_scheme(request)) {
+    case WEBKIT_AUTHENTICATION_SCHEME_CLIENT_CERTIFICATE_REQUESTED:
+    case WEBKIT_AUTHENTICATION_SCHEME_CLIENT_CERTIFICATE_PIN_REQUESTED:
+    case WEBKIT_AUTHENTICATION_SCHEME_SERVER_TRUST_EVALUATION_REQUESTED:
+        return FALSE;
+    default:
+        break;
+    }
+    if (self->m_authentication) {
+        webkit_authentication_request_cancel(self->m_authentication);
+        g_object_unref(self->m_authentication);
+    }
+    self->m_authentication = WEBKIT_AUTHENTICATION_REQUEST(g_object_ref(request));
+    Q_EMIT self->authenticationRequested(QString::fromUtf8(webkit_authentication_request_get_host(request)),
+        QString::fromUtf8(webkit_authentication_request_get_realm(request)),
+        webkit_authentication_request_is_retry(request));
+    return TRUE;
+}
+
+void WebView::authenticate(const QString &user, const QString &password)
+{
+    if (!m_authentication)
+        return;
+    WebKitAuthenticationRequest *request = std::exchange(m_authentication, nullptr);
+    // Kept until Omaweb quits, never on disk.
+    WebKitCredential *credential = webkit_credential_new(user.toUtf8().constData(), password.toUtf8().constData(),
+        WEBKIT_CREDENTIAL_PERSISTENCE_FOR_SESSION);
+    webkit_authentication_request_authenticate(request, credential);
+    webkit_credential_free(credential);
+    g_object_unref(request);
+    Q_EMIT authenticationClosed();
+}
+
+void WebView::cancelAuthentication()
+{
+    if (!m_authentication)
+        return;
+    WebKitAuthenticationRequest *request = std::exchange(m_authentication, nullptr);
+    webkit_authentication_request_cancel(request);
+    g_object_unref(request);
+    Q_EMIT authenticationClosed();
+}
+
+// <input type="file">.
+gboolean WebView::onRunFileChooser(WebKitWebView *, WebKitFileChooserRequest *request, WebView *self)
+{
+    if (self->m_fileChooser) {
+        webkit_file_chooser_request_cancel(self->m_fileChooser);
+        g_object_unref(self->m_fileChooser);
+    }
+    self->m_fileChooser = WEBKIT_FILE_CHOOSER_REQUEST(g_object_ref(request));
+    QStringList accept;
+    if (const gchar *const *types = webkit_file_chooser_request_get_mime_types(request)) {
+        for (; *types; ++types)
+            accept.append(QString::fromUtf8(*types));
+    }
+    QVariantList recent;
+    const QString home = QDir::homePath();
+    for (const RecentFile &file : readRecentFiles(recentFilesPath(), accept)) {
+        const QFileInfo info(file.path);
+        QString folder = info.absolutePath();
+        if (folder == home || folder.startsWith(home + QLatin1Char('/')))
+            folder = QLatin1Char('~') + folder.mid(home.size());
+        recent.append(QVariantMap{
+            {QStringLiteral("path"), file.path},
+            {QStringLiteral("name"), info.fileName()},
+            {QStringLiteral("folder"), folder},
+            {QStringLiteral("mimeType"), file.mimeType},
+        });
+    }
+    Q_EMIT self->fileChooserRequested(accept, webkit_file_chooser_request_get_select_multiple(request), recent);
+    return TRUE;
+}
+
+void WebView::chooseFiles(const QStringList &paths)
+{
+    if (!m_fileChooser)
+        return;
+    WebKitFileChooserRequest *request = std::exchange(m_fileChooser, nullptr);
+    if (paths.isEmpty()) {
+        webkit_file_chooser_request_cancel(request);
+    } else {
+        QList<QByteArray> bytes;
+        QList<const gchar *> list;
+        for (const QString &path : paths)
+            bytes.append(QFile::encodeName(path));
+        for (const QByteArray &b : std::as_const(bytes))
+            list.append(b.constData());
+        list.append(nullptr);
+        webkit_file_chooser_request_select_files(request, list.constData());
+    }
+    g_object_unref(request);
+    Q_EMIT fileChooserClosed();
+}
+
+bool WebView::accepts(const QStringList &accept, const QString &path) const
+{
+    return acceptsFile(accept, mimeTypeOf(path), QFileInfo(path).fileName());
+}
+
+QString WebView::mimeTypeOf(const QString &path) const
+{
+    return QMimeDatabase().mimeTypeForFile(path).name();
+}
+
+void WebView::cancelFileChooser()
+{
+    chooseFiles({});
+}
+
+// Location, notifications, camera and microphone: asked once per site, the
+// answer kept (SitePermissions). Everything else a page may ask for is
+// refused without asking.
+namespace {
+
+QString permissionKind(WebKitPermissionRequest *request)
+{
+    if (WEBKIT_IS_GEOLOCATION_PERMISSION_REQUEST(request))
+        return QStringLiteral("location");
+    if (WEBKIT_IS_NOTIFICATION_PERMISSION_REQUEST(request))
+        return QStringLiteral("notifications");
+    if (WEBKIT_IS_USER_MEDIA_PERMISSION_REQUEST(request)) {
+        auto *media = WEBKIT_USER_MEDIA_PERMISSION_REQUEST(request);
+        if (webkit_user_media_permission_is_for_display_device(media))
+            return {};
+        const bool audio = webkit_user_media_permission_is_for_audio_device(media);
+        const bool video = webkit_user_media_permission_is_for_video_device(media);
+        if (audio && video)
+            return QStringLiteral("camera-microphone");
+        if (video)
+            return QStringLiteral("camera");
+        if (audio)
+            return QStringLiteral("microphone");
+    }
+    return {};
+}
+
+// The Permissions API's names (navigator.permissions.query).
+QString permissionKindForQuery(const QString &name)
+{
+    if (name == QLatin1String("geolocation"))
+        return QStringLiteral("location");
+    if (name == QLatin1String("notifications") || name == QLatin1String("camera") || name == QLatin1String("microphone"))
+        return name;
+    return {};
+}
+
+} // namespace
+
+gboolean WebView::onPermissionRequest(WebKitWebView *, WebKitPermissionRequest *request, WebView *self)
+{
+    auto *engine = BrowserEngine::instance();
+    const QString kind = permissionKind(request);
+    const QString host = self->siteHost();
+    if (!engine || kind.isEmpty() || host.isEmpty() || self->m_permission) {
+        webkit_permission_request_deny(request);
+        return TRUE;
+    }
+    engine->permissions().reload();
+    switch (engine->permissions().answer(host, kind)) {
+    case SitePermissions::Answer::Allow:
+        webkit_permission_request_allow(request);
+        return TRUE;
+    case SitePermissions::Answer::Deny:
+        webkit_permission_request_deny(request);
+        return TRUE;
+    case SitePermissions::Answer::Ask:
+        break;
+    }
+    self->m_permission = WEBKIT_PERMISSION_REQUEST(g_object_ref(request));
+    self->m_permissionKind = kind;
+    self->m_permissionHost = host;
+    Q_EMIT self->permissionRequested(kind, host);
+    return TRUE;
+}
+
+void WebView::answerPermission(bool allow)
+{
+    if (!m_permission)
+        return;
+    WebKitPermissionRequest *request = std::exchange(m_permission, nullptr);
+    allow ? webkit_permission_request_allow(request) : webkit_permission_request_deny(request);
+    g_object_unref(request);
+    if (auto *engine = BrowserEngine::instance()) {
+        QString error;
+        if (!engine->permissions().remember(m_permissionHost, m_permissionKind, allow, &error))
+            qWarning("omaweb: saving the answer for %s: %s", qPrintable(m_permissionHost), qPrintable(error));
+    }
+    Q_EMIT permissionClosed();
+}
+
+gboolean WebView::onQueryPermissionState(WebKitWebView *, WebKitPermissionStateQuery *query, WebView *)
+{
+    auto *engine = BrowserEngine::instance();
+    const QString kind = permissionKindForQuery(QString::fromUtf8(webkit_permission_state_query_get_name(query)));
+    WebKitSecurityOrigin *origin = webkit_permission_state_query_get_security_origin(query);
+    if (!engine || kind.isEmpty() || !origin)
+        return FALSE;
+    engine->permissions().reload();
+    WebKitPermissionState state = WEBKIT_PERMISSION_STATE_PROMPT;
+    switch (engine->permissions().answer(QString::fromUtf8(webkit_security_origin_get_host(origin)), kind)) {
+    case SitePermissions::Answer::Allow: state = WEBKIT_PERMISSION_STATE_GRANTED; break;
+    case SitePermissions::Answer::Deny: state = WEBKIT_PERMISSION_STATE_DENIED; break;
+    case SitePermissions::Answer::Ask: break;
+    }
+    webkit_permission_state_query_finish(query, state);
+    return TRUE;
+}
+
+// A site allowed to notify: its notifications go to the shell's notification
+// centre (org.freedesktop.Notifications).
+gboolean WebView::onShowNotification(WebKitWebView *, WebKitNotification *notification, WebView *self)
+{
+    QDBusMessage message = QDBusMessage::createMethodCall(QStringLiteral("org.freedesktop.Notifications"),
+        QStringLiteral("/org/freedesktop/Notifications"), QStringLiteral("org.freedesktop.Notifications"), QStringLiteral("Notify"));
+    QString title = QString::fromUtf8(webkit_notification_get_title(notification));
+    if (title.isEmpty())
+        title = self->siteHost();
+    message << QStringLiteral("Omaweb") << quint32(0) << QStringLiteral("org.orchardlinux.omaweb") << title
+            << QString::fromUtf8(webkit_notification_get_body(notification)) << QStringList() << QVariantMap() << qint32(-1);
+    QDBusConnection::sessionBus().asyncCall(message);
+    return TRUE;
+}
+
+// Long press (longPress() sends WebKit a secondary click): links and images
+// get the designed menu; WPE has no menu of its own to show.
+gboolean WebView::onContextMenu(WebKitWebView *, WebKitContextMenu *, WebKitHitTestResult *hit, WebView *self)
+{
+    const QString link = webkit_hit_test_result_context_is_link(hit)
+        ? QString::fromUtf8(webkit_hit_test_result_get_link_uri(hit)) : QString();
+    if (webkit_hit_test_result_context_is_image(hit))
+        Q_EMIT self->imageMenuRequested(QString::fromUtf8(webkit_hit_test_result_get_image_uri(hit)), link);
+    else if (!link.isEmpty())
+        Q_EMIT self->linkMenuRequested(link);
+    return TRUE;
+}
+
+void WebView::copyText(const QString &text)
+{
+    if (QClipboard *clipboard = QGuiApplication::clipboard())
+        clipboard->setText(text);
+}
+
+void WebView::copyImage(const QString &uri)
+{
+    auto *engine = BrowserEngine::instance();
+    if (!engine || !engine->networkSession() || uri.isEmpty())
+        return;
+    // Fetched with the page's cookies into a temporary file, then put on the
+    // clipboard as an image; it never shows as a download.
+    WebKitDownload *download = webkit_network_session_download_uri(engine->networkSession(), uri.toUtf8().constData());
+    auto *directory = new QTemporaryDir;
+    g_object_set_data_full(G_OBJECT(download), "omaweb-clipboard", directory, [](gpointer d) { delete static_cast<QTemporaryDir *>(d); });
+    g_signal_connect(download, "decide-destination", G_CALLBACK(+[](WebKitDownload *d, const char *, gpointer) -> gboolean {
+        auto *dir = static_cast<QTemporaryDir *>(g_object_get_data(G_OBJECT(d), "omaweb-clipboard"));
+        webkit_download_set_destination(d, QFile::encodeName(dir->filePath(QStringLiteral("image"))).constData());
+        return TRUE;
+    }), nullptr);
+    g_signal_connect(download, "finished", G_CALLBACK(+[](WebKitDownload *d, gpointer) {
+        // The 2.0 API's destinations are file paths, not URIs.
+        const char *destination = webkit_download_get_destination(d);
+        const QImage image(destination ? QFile::decodeName(destination) : QString());
+        if (!image.isNull())
+            if (QClipboard *clipboard = QGuiApplication::clipboard())
+                clipboard->setImage(image);
+        g_object_unref(d);
+    }), nullptr);
+}
+
+void WebView::saveUri(const QString &uri)
+{
+    auto *engine = BrowserEngine::instance();
+    if (!engine || !engine->networkSession() || uri.isEmpty())
+        return;
+    trackDownload(webkit_network_session_download_uri(engine->networkSession(), uri.toUtf8().constData()));
+}
+
+// --- downloads --------------------------------------------------------------
+
+void WebView::onDownloadStarted(WebKitNetworkSession *, WebKitDownload *download, WebView *self)
+{
+    // Every view hears every download of the session: only this view's
+    // pages' downloads, and not those saveUri/copyImage already handle.
+    if (webkit_download_get_web_view(download) != self->m_webView || download == self->m_download
+        || g_object_get_data(G_OBJECT(download), "omaweb-clipboard"))
+        return;
+    self->trackDownload(WEBKIT_DOWNLOAD(g_object_ref(download)));
+}
+
+void WebView::trackDownload(WebKitDownload *download)
+{
+    // Takes the reference it is given.
+    releaseDownload();
+    m_download = download;
+    m_downloadState = QStringLiteral("running");
+    m_downloadFailed = false;
+    m_downloadReceived = 0;
+    m_downloadTotal = 0;
+    m_downloadPath.clear();
+    m_downloadMime.clear();
+    WebKitURIRequest *request = webkit_download_get_request(download);
+    m_downloadUri = request ? QString::fromUtf8(webkit_uri_request_get_uri(request)) : QString();
+    m_downloadSuggested = QUrl(m_downloadUri).fileName();
+
+    g_signal_connect(download, "decide-destination", G_CALLBACK(+[](WebKitDownload *d, const char *suggested, WebView *self) -> gboolean {
+        QString dir = QStandardPaths::writableLocation(QStandardPaths::DownloadLocation);
+        if (dir.isEmpty())
+            dir = QDir::homePath() + QLatin1String("/Downloads");
+        QDir().mkpath(dir);
+        self->m_downloadSuggested = QString::fromUtf8(suggested);
+        self->m_downloadPath = downloadPath(dir, self->m_downloadSuggested);
+        if (WebKitURIResponse *response = webkit_download_get_response(d))
+            self->m_downloadMime = QString::fromUtf8(webkit_uri_response_get_mime_type(response));
+        if (self->m_downloadMime.isEmpty())
+            self->m_downloadMime = QMimeDatabase().mimeTypeForFile(self->m_downloadPath, QMimeDatabase::MatchExtension).name();
+        webkit_download_set_destination(d, QFile::encodeName(self->m_downloadPath).constData());
+        Q_EMIT self->downloadChanged();
+        return TRUE;
+    }), this);
+    g_signal_connect(download, "received-data", G_CALLBACK(+[](WebKitDownload *d, guint64, WebView *self) {
+        self->m_downloadReceived = double(webkit_download_get_received_data_length(d));
+        if (WebKitURIResponse *response = webkit_download_get_response(d))
+            self->m_downloadTotal = double(webkit_uri_response_get_content_length(response));
+        Q_EMIT self->downloadChanged();
+    }), this);
+    g_signal_connect(download, "failed", G_CALLBACK(+[](WebKitDownload *, GError *error, WebView *self) {
+        self->m_downloadFailed = true;
+        if (error)
+            qWarning("omaweb: download of %s failed: %s", qPrintable(self->m_downloadUri), error->message);
+    }), this);
+    g_signal_connect(download, "finished", G_CALLBACK(+[](WebKitDownload *, WebView *self) {
+        // WebKit sends "finished" after "failed" too.
+        self->m_downloadState = self->m_downloadFailed ? QStringLiteral("failed") : QStringLiteral("finished");
+        if (!self->m_downloadFailed && self->m_downloadTotal <= 0)
+            self->m_downloadTotal = self->m_downloadReceived;
+        Q_EMIT self->downloadChanged();
+    }), this);
+    Q_EMIT downloadChanged();
+}
+
+void WebView::releaseDownload()
+{
+    if (!m_download)
+        return;
+    g_signal_handlers_disconnect_by_data(m_download, this);
+    if (m_downloadState == QLatin1String("running"))
+        webkit_download_cancel(m_download);
+    g_object_unref(std::exchange(m_download, nullptr));
+}
+
+QString WebView::downloadName() const
+{
+    if (!m_downloadPath.isEmpty())
+        return QFileInfo(m_downloadPath).fileName();
+    return m_downloadSuggested;
+}
+
+double WebView::downloadProgress() const
+{
+    if (m_downloadState == QLatin1String("finished"))
+        return 1.0;
+    return m_downloadTotal > 0 ? qBound(0.0, m_downloadReceived / m_downloadTotal, 1.0) : 0.0;
+}
+
+void WebView::cancelDownload()
+{
+    if (!m_download || m_downloadState != QLatin1String("running"))
+        return;
+    g_signal_handlers_disconnect_by_data(m_download, this);
+    webkit_download_cancel(m_download);
+    g_object_unref(std::exchange(m_download, nullptr));
+    m_downloadState.clear();
+    Q_EMIT downloadChanged();
+}
+
+void WebView::retryDownload()
+{
+    const QString uri = m_downloadUri;
+    if (!uri.isEmpty())
+        saveUri(uri);
+}
+
+void WebView::openDownload()
+{
+    if (m_downloadState == QLatin1String("finished") && !m_downloadPath.isEmpty())
+        QDesktopServices::openUrl(QUrl::fromLocalFile(m_downloadPath));
+    dismissDownload();
+}
+
+void WebView::dismissDownload()
+{
+    if (m_downloadState == QLatin1String("running"))
+        return;
+    releaseDownload();
+    m_downloadState.clear();
+    Q_EMIT downloadChanged();
 }
 
 } // namespace omaweb

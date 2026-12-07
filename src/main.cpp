@@ -3,6 +3,7 @@
 #include "core/options.h"
 #include "core/singleinstance.h"
 #include "engine/browserengine.h"
+#include "fileicons.h"
 
 #include <gio/gio.h>
 
@@ -84,11 +85,12 @@ int main(int argc, char **argv)
     QCoreApplication::setOrganizationName(QStringLiteral("omaweb"));
     QCoreApplication::setApplicationName(QStringLiteral("omaweb"));
     QCoreApplication::setApplicationVersion(QStringLiteral(OMAWEB_VERSION));
-    QGuiApplication::setApplicationDisplayName(QStringLiteral("Web"));
+    QGuiApplication::setApplicationDisplayName(QStringLiteral("Omaweb"));
     QGuiApplication::setDesktopFileName(QStringLiteral("org.orchardlinux.omaweb"));
 
     omaweb::BrowserEngine browser;
     QQmlApplicationEngine engine;
+    engine.addImageProvider(QStringLiteral("fileicons"), new omaweb::FileIcons);
     omaweb::App omawebApp(&engine, &browser);
     omaweb::App::setInstance(&omawebApp);
 
