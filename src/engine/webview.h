@@ -292,6 +292,8 @@ private:
     bool m_warnedMixed = false;
 
     // Render-thread state (touched only in updatePaintNode/releaseResources).
+    WPEBuffer *m_boundBuffer = nullptr; // the buffer the texture or image shows (not referenced)
+    bool m_unseenFrames = false; // frames were taken as shown without being drawn (GUI thread, read in sync)
     unsigned m_textureId = 0;
     QSGTexture *m_texture = nullptr;
     QSize m_textureSize;

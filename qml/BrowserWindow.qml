@@ -18,7 +18,9 @@ Window {
     readonly property bool phone: Math.min(Screen.width, Screen.height) < 600
     // Phones without a home button (iPhone X and later, 812 pt and taller)
     // need room under the bar for their rounded corners.
-    readonly property real homeInset: phone && Math.max(Screen.width, Screen.height) >= 812 && !Qt.inputMethod.visible ? 28 : 8
+    // From the screen alone, never from the keyboard's state (which comes
+    // and goes while typing and would move the bar and the page with it).
+    readonly property real homeInset: phone && Math.max(Screen.width, Screen.height) >= 812 ? 28 : 8
 
     // Phones: the bar floats over the page and collapses into a thin strip
     // while the page is scrolled down (a finger moving up), coming back when
@@ -85,7 +87,7 @@ Window {
         anchors.bottom: window.phone ? parent.bottom : undefined
         page: webPage
         atBottom: window.phone
-        bottomInset: window.homeInset
+        homeInset: window.homeInset
         collapse: OmawebApp.testCollapse >= 0 ? OmawebApp.testCollapse : (window.showStrip ? 1 : 0)
         Behavior on collapse { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
         onExpandRequested: window.collapsed = false

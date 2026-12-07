@@ -6,7 +6,7 @@
 
 pkgname=omaweb
 _commit=COMMIT
-pkgver=0.1.0
+pkgver=0.1.1
 pkgrel=1
 pkgdesc="Very light touch browser for Omarchy A's low-spec devices (Qt Quick, WPE WebKit)"
 arch=('aarch64' 'armv7h')
