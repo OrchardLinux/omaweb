@@ -132,8 +132,13 @@ Item {
             verify(field.activeFocusOnPress)
             mouseClick(field, 20, field.height / 2)
             verify(field.activeFocus)
-            const overlay = field.children[field.children.length - 1]
-            verify(overlay.enabled === false)
+            let overlay = null
+            for (let i = 0; i < field.children.length; ++i) {
+                if (field.children[i].containsMouse !== undefined)
+                    overlay = field.children[i]
+            }
+            verify(overlay)
+            verify(!overlay.enabled)
             mouseClick(field, 20, field.height / 2)
             verify(field.activeFocus)
             compare(field.selectedText, "")
