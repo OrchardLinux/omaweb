@@ -69,6 +69,8 @@ QString configDir()
     const QByteArray override = qgetenv("OMAWEB_CONFIG_DIR");
     if (!override.isEmpty())
         return QString::fromLocal8Bit(override);
+    if (const QString profile = qEnvironmentVariable("OMAWEB_PROFILE"); !profile.isEmpty())
+        return profile + QLatin1String("/config");
     return QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + QLatin1String("/omaweb");
 }
 

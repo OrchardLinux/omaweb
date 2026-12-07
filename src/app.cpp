@@ -91,7 +91,7 @@ SingleInstance::Reply App::handle(const QStringList &arguments, const QString &a
 
 bool App::ready() const
 {
-    if (!m_browser->prepared() || !m_browser->filter() || !m_browser->filter()->done())
+    if (!m_browser->prepared() || !m_browser->cookiesReady() || !m_browser->filter() || !m_browser->filter()->done())
         return false;
     WebView *view = m_main ? viewOf(m_main) : nullptr;
     return !view || !view->loading();

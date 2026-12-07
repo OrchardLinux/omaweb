@@ -36,7 +36,7 @@ if(OMAWEB_BUILD_APP)
     # (the public-suffix list) come with mesa/libglvnd, glib2 and libsoup3,
     # which wpewebkit depends on anyway.
     pkg_check_modules(WPE REQUIRED IMPORTED_TARGET
-        wpe-webkit-2.0>=2.54 wpe-platform-2.0 egl gio-2.0 libpsl)
+        wpe-webkit-2.0>=2.54 wpe-platform-2.0 egl gio-2.0 libpsl libsoup-3.0)
 
     qt_add_executable(omaweb
         src/main.cpp

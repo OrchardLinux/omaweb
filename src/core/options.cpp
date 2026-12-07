@@ -18,6 +18,9 @@ std::optional<double> parseTrimMinutes(const QString &text)
 std::optional<Options> parseOptions(const QStringList &arguments, QString *error)
 {
     Options options;
+    options.profileDir = qEnvironmentVariable("OMAWEB_PROFILE");
+    options.seedCookiesFile = qEnvironmentVariable("OMAWEB_SEED_COOKIES");
+    options.enableControl = qgetenv("OMAWEB_ENABLE_CONTROL") == "1";
     bool onlyTargets = false;
     for (qsizetype i = 0; i < arguments.size(); ++i) {
         const QString &arg = arguments.at(i);
@@ -37,6 +40,20 @@ std::optional<Options> parseOptions(const QStringList &arguments, QString *error
             options.daemon = true;
         } else if (arg == QLatin1String("--new-window")) {
             options.newWindow = true;
+        } else if (arg == QLatin1String("--no-remote")) {
+            options.noRemote = true;
+        } else if (arg == QLatin1String("--enable-control")) {
+            options.enableControl = true;
+        } else if (arg == QLatin1String("--profile") || arg == QLatin1String("--seed-cookies")) {
+            if (++i == arguments.size() || arguments.at(i).isEmpty() || arguments.at(i).startsWith(QLatin1String("--"))) {
+                if (error)
+                    *error = QStringLiteral("%1 needs a path").arg(arg);
+                return std::nullopt;
+            }
+            if (arg == QLatin1String("--profile"))
+                options.profileDir = arguments.at(i);
+            else
+                options.seedCookiesFile = arguments.at(i);
         } else if (arg == QLatin1String("--ping")) {
             options.ping = true;
         } else if (arg == QLatin1String("--quit")) {
@@ -77,6 +94,10 @@ QString usageText()
         "  --daemon                 Start hidden in resident mode and prewarm about:blank\n"
         "  --hidden                 Start hidden (implies --resident)\n"
         "  --idle-trim-minutes N    Stop the hidden page process after N minutes (0=off, default 5)\n"
+        "  --profile DIR            Keep config, data, cache and the socket in DIR (OMAWEB_PROFILE)\n"
+        "  --seed-cookies FILE      Load cookies from JSON at startup (OMAWEB_SEED_COOKIES)\n"
+        "  --no-remote              Start without forwarding to a running instance\n"
+        "  --enable-control         Listen on the profile socket with --no-remote\n"
         "  --new-window             Open a new window in the running instance\n"
         "  --ping                   Exit 0 when a primary instance is ready, 1 otherwise\n"
         "  --quit                   Stop a running instance\n");

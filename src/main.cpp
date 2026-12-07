@@ -71,10 +71,16 @@ int main(int argc, char **argv)
     // The launcher's XDG activation token (xdg-activation-v1): the running
     // browser needs it to come to the front for this launch.
     const QString activationToken = qEnvironmentVariable("XDG_ACTIVATION_TOKEN");
+    if (!options->profileDir.isEmpty())
+        qputenv("OMAWEB_PROFILE", QFile::encodeName(QFileInfo(options->profileDir).absoluteFilePath()));
+    if (!options->seedCookiesFile.isEmpty())
+        qputenv("OMAWEB_SEED_COOKIES", QFile::encodeName(QFileInfo(options->seedCookiesFile).absoluteFilePath()));
     omaweb::SingleInstance instance;
-    if (const auto reply = instance.forward(arguments, 3000, activationToken)) {
-        print(reply->output, reply->exitCode ? stderr : stdout);
-        return reply->exitCode;
+    if (!options->noRemote) {
+        if (const auto reply = instance.forward(arguments, 3000, activationToken)) {
+            print(reply->output, reply->exitCode ? stderr : stdout);
+            return reply->exitCode;
+        }
     }
     if (options->quit)
         return 0;
@@ -100,7 +106,11 @@ int main(int argc, char **argv)
     omaweb::App omawebApp(&engine, &browser);
     omaweb::App::setInstance(&omawebApp);
 
-    if (!instance.listen([&omawebApp](const QStringList &forwarded, const QString &token) { return omawebApp.handle(forwarded, token); })) {
+    if ((!options->noRemote || options->enableControl) && !instance.listen([&omawebApp](const QStringList &forwarded, const QString &token) { return omawebApp.handle(forwarded, token); })) {
+        if (options->noRemote) {
+            print(QStringLiteral("omaweb: cannot listen on the profile socket\n"), stderr);
+            return 1;
+        }
         // Another omaweb started at the same moment and won.
         if (const auto reply = instance.forward(arguments, 3000, activationToken)) {
             print(reply->output, reply->exitCode ? stderr : stdout);

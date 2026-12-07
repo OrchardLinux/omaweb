@@ -18,6 +18,10 @@ struct Options {
     bool hidden = false;     // --hidden: start hidden (implies resident)
     bool daemon = false;     // --daemon: start hidden, prewarm a blank page
     bool newWindow = false;  // --new-window
+    bool noRemote = false;
+    bool enableControl = false; // listen even on a standalone profile
+    QString profileDir;
+    QString seedCookiesFile;
     bool ping = false;       // --ping: exit 0 when a ready instance runs
     bool quit = false;       // --quit: stop a running instance
     std::optional<double> idleTrimMinutes;

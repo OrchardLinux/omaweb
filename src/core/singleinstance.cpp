@@ -52,7 +52,9 @@ SingleInstance::~SingleInstance()
 
 QString SingleInstance::socketPath() const
 {
-    QString dir = QString::fromLocal8Bit(qgetenv("XDG_RUNTIME_DIR"));
+    QString dir = qEnvironmentVariable("OMAWEB_PROFILE");
+    if (dir.isEmpty())
+        dir = qEnvironmentVariable("XDG_RUNTIME_DIR");
     if (dir.isEmpty())
         dir = QStandardPaths::writableLocation(QStandardPaths::RuntimeLocation);
     return dir + QLatin1Char('/') + m_name + QLatin1String(".socket");

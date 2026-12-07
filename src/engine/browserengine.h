@@ -30,6 +30,7 @@ public:
     // context and the content filter (compiled or loaded from the cache).
     // Resident mode calls it at start so the first page opens warm.
     void prepare();
+    bool cookiesReady() const { return !m_pendingCookies; }
     bool prepared() const { return m_session != nullptr; }
 
     // Creates the display on first use, matching the window's Qt Quick
@@ -57,9 +58,12 @@ public:
 
 Q_SIGNALS:
     void filterChanged();
+    void cookiesSeeded();
 
 private:
-    void startFilter();
+    void startFilter(const QString &cache);
+    void seedCookies(WebKitCookieManager *manager, const QString &path);
+    int m_pendingCookies = 0;
 
     WPEDisplay *m_display = nullptr;
     RenderMode m_mode = RenderMode::Software;
