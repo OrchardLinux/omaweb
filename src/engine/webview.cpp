@@ -628,7 +628,7 @@ void WebView::createWebView()
         return;
     }
     WebKitSettings *settings = webkit_settings_new();
-    webkit_settings_set_user_agent(settings, BrowserEngine::mobileUserAgent());
+    webkit_settings_set_user_agent(settings, BrowserEngine::userAgentForWindow(m_window));
     webkit_settings_set_enable_smooth_scrolling(settings, FALSE);
     // Media plays only after a tap (Berkay Kösebay, omarchy-a#193).
     webkit_settings_set_media_playback_requires_user_gesture(settings, TRUE);

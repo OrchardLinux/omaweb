@@ -14,6 +14,7 @@
 #include <QOpenGLContext>
 #include <QQuickWindow>
 #include <QSGRendererInterface>
+#include <QScreen>
 #include <QStandardPaths>
 
 #include <unistd.h>
@@ -49,13 +50,32 @@ BrowserEngine::~BrowserEngine()
     s_instance = nullptr;
 }
 
-const char *BrowserEngine::mobileUserAgent()
+static const char *mobileUserAgent()
 {
     // Berkay Kösebay's choice (omarchy-a#193): sites send their light
     // mobile pages.
     return "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
            "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 "
            "Mobile/15E148 Safari/604.1";
+}
+
+static const char *desktopUserAgent()
+{
+    return "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+           "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15";
+}
+
+const char *BrowserEngine::userAgentForWindow(QQuickWindow *window)
+{
+    const QByteArray mode = qgetenv("OMAWEB_UA");
+    if (mode == "desktop")
+        return desktopUserAgent();
+    if (mode == "auto" && window && window->screen()) {
+        const QSize screen = window->screen()->size();
+        if (qMin(screen.width(), screen.height()) >= 600)
+            return desktopUserAgent();
+    }
+    return mobileUserAgent();
 }
 
 static qint64 physicalMemory()
