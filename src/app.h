@@ -24,6 +24,7 @@ class App : public QObject
     QML_SINGLETON
 
     Q_PROPERTY(bool resident READ resident NOTIFY residentChanged)
+    Q_PROPERTY(bool subsurfacesEnabled READ subsurfacesEnabled CONSTANT)
     Q_PROPERTY(bool eagerPopups READ eagerPopups CONSTANT)
     Q_PROPERTY(bool barLayer READ barLayer CONSTANT)
     // Tests (CI's pictures): OMAWEB_TEST_COLLAPSE=0..1 holds the phone bar
@@ -36,6 +37,7 @@ public:
     static void setInstance(App *app);
 
     bool resident() const { return m_policy.resident(); }
+    bool subsurfacesEnabled() const;
     static bool eagerPopups() { return qgetenv("OMAWEB_EAGER_POPUPS") == "1"; }
     static bool barLayer()
     {

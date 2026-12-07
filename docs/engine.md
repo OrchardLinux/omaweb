@@ -21,6 +21,13 @@ of GObject classes an embedder can subclass. Omaweb ships its own platform
 and `WPEInputMethodContext` whose `render_buffer` hands every frame to the
 `WebView` item.
 
+* **Wayland subsurface:** on Wayland with a usable DRM render node, linux-dmabuf
+  v3+, viewporter and compositor v4+, WPE renders into GPU buffers while Qt
+  draws the chrome in software. Each new pool buffer is imported once.
+  A child surface takes the page damage in buffer pixels and uses a viewport
+  in logical coordinates. A frame callback paces WebKit. The current buffer
+  stays available across hide/show and earlier buffers return to WPE after
+  compositor release. Qt handles input and draws overlays above the page.
 * **GPU path (Qt Quick on OpenGL ES):** the display gives WebKit Qt's
   `EGLDisplay` and the DRM device behind it (`EGL_EXT_device_query`), so the
   page process renders into DMA-BUFs. Each frame arrives as a
@@ -38,8 +45,15 @@ and `WPEInputMethodContext` whose `render_buffer` hands every frame to the
   reports them in `renderPath` (`mixed-…`) with the reason in
   `renderProblem`, and logs it once.
 
-The renderer is chosen at start: OpenGL by default, software with
-`OMAWEB_RENDERER=software` or `QT_QUICK_BACKEND=software`.
+A fresh process probes the Wayland path by default. Set
+`OMAWEB_WAYLAND_SUBSURFACE=0` or `OMAWEB_RENDERER=opengl` to use Qt textures.
+Screenshot captures also use Qt presentation. Explicit `OMAWEB_RENDERER=software`
+or `QT_QUICK_BACKEND=software` selects the shared-memory path. With control
+enabled, `--info` reports `waylandSubsurface` for the currently displayed frame.
+
+On devices with one or two online cores Omaweb defaults `WEBKIT_SKIA_ENABLE_DDL`
+to `0`. Set `OMAWEB_SKIA_DDL_AUTO=1` to keep WebKit's default. An explicit
+`WEBKIT_SKIA_ENABLE_DDL` always wins.
 
 ### Input
 

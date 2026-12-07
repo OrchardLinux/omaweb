@@ -30,7 +30,8 @@ target_include_directories(omaweb_core PUBLIC src)
 target_link_libraries(omaweb_core PUBLIC Qt6::Core Qt6::Network)
 
 if(OMAWEB_BUILD_APP)
-    find_package(Qt6 6.5 REQUIRED COMPONENTS Gui Quick DBus Svg)
+    enable_language(C)
+    find_package(Qt6 6.5 REQUIRED COMPONENTS Gui Quick DBus Svg WaylandClientPrivate)
     find_package(PkgConfig REQUIRED)
     # wpe-platform-2.0 is part of the wpewebkit package; egl, gio and libpsl
     # (the public-suffix list) come with mesa/libglvnd, glib2 and libsoup3,
@@ -38,7 +39,13 @@ if(OMAWEB_BUILD_APP)
     pkg_check_modules(WPE REQUIRED IMPORTED_TARGET
         wpe-webkit-2.0>=2.54 wpe-platform-2.0 egl gio-2.0 libpsl libsoup-3.0)
 
+    pkg_check_modules(WAYLAND REQUIRED IMPORTED_TARGET wayland-client libdrm)
+    pkg_check_modules(WAYLAND_PROTOCOLS REQUIRED wayland-protocols)
+    pkg_get_variable(protocols_dir wayland-protocols pkgdatadir)
+    find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
+
     qt_add_executable(omaweb
+        src/engine/waylandsubsurface.cpp src/engine/waylandsubsurface.h
         src/main.cpp
         src/app.cpp src/app.h
         src/engine/browserengine.cpp src/engine/browserengine.h
@@ -48,6 +55,17 @@ if(OMAWEB_BUILD_APP)
         src/fileicons.cpp src/fileicons.h
         src/theme.cpp src/theme.h
     )
+    function(wayland_protocol name xml)
+        set(header "${CMAKE_CURRENT_BINARY_DIR}/${name}-client-protocol.h")
+        set(code "${CMAKE_CURRENT_BINARY_DIR}/${name}-protocol.c")
+        add_custom_command(OUTPUT "${header}" "${code}"
+            COMMAND "${WAYLAND_SCANNER}" client-header "${xml}" "${header}"
+            COMMAND "${WAYLAND_SCANNER}" private-code "${xml}" "${code}"
+            DEPENDS "${xml}" VERBATIM)
+        target_sources(omaweb PRIVATE "${header}" "${code}")
+    endfunction()
+    wayland_protocol(linux-dmabuf "${protocols_dir}/unstable/linux-dmabuf/linux-dmabuf-unstable-v1.xml")
+    wayland_protocol(viewporter "${protocols_dir}/stable/viewporter/viewporter.xml")
     qt_add_qml_module(omaweb
         URI Omaweb
         VERSION 1.0
@@ -70,11 +88,11 @@ if(OMAWEB_BUILD_APP)
             qml/T.qml
     )
     qt_add_resources(omaweb "icons" PREFIX "/" FILES data/lucide.svg)
-    target_include_directories(omaweb PRIVATE src src/engine)
+    target_include_directories(omaweb PRIVATE src src/engine "${CMAKE_CURRENT_BINARY_DIR}")
     target_compile_definitions(omaweb PRIVATE
         OMAWEB_VERSION="${PROJECT_VERSION}"
         OMAWEB_DATADIR="${CMAKE_INSTALL_FULL_DATADIR}/omaweb")
-    target_link_libraries(omaweb PRIVATE omaweb_core Qt6::Gui Qt6::Quick Qt6::DBus Qt6::Svg PkgConfig::WPE)
+    target_link_libraries(omaweb PRIVATE omaweb_core Qt6::Gui Qt6::Quick Qt6::DBus Qt6::Svg Qt6::WaylandClientPrivate PkgConfig::WAYLAND PkgConfig::WPE)
 
     install(TARGETS omaweb RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
     install(FILES data/rules.json data/rules.version data/README.md

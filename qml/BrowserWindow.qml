@@ -47,7 +47,13 @@ Window {
     height: 872
     visible: false
     title: webPage.title !== "" ? webPage.title : "Omaweb"
-    color: Theme.bg
+    color: OmawebApp.subsurfacesEnabled ? "transparent" : Theme.bg
+
+    Rectangle {
+        anchors.fill: parent
+        color: Theme.bg
+        visible: OmawebApp.subsurfacesEnabled && (!webPage.subsurfaceActive || webPage.opacity === 0 || webPage.errorKind !== "")
+    }
 
     onClosing: (close) => {
         if (OmawebApp.hideOnClose(window)) {
@@ -63,11 +69,14 @@ Window {
         id: webPage
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.top: window.phone ? parent.top : bar.bottom
+        anchors.top: window.phone || pageFullscreen ? parent.top : bar.bottom
         anchors.bottom: parent.bottom
         // On phones the bar floats; the page always keeps the strip's height
         // free at the bottom (or the whole bar before there is a page).
-        anchors.bottomMargin: window.phone ? (bar.started ? bar.stripHeight : bar.height) : 0
+        anchors.bottomMargin: window.phone && !pageFullscreen ? (bar.started ? bar.stripHeight : bar.height) : 0
+        // labwc can scan out a full-output topmost DMA-BUF. Put the page
+        // back below Qt before a popup or download row needs to cover it.
+        aboveChrome: pageFullscreen && !popupLoader.popupOpen && downloadState === "" && errorKind === ""
         focus: true
         // Before the first page: the plain window.
         opacity: url === "" || url === "about:blank" ? 0 : 1
@@ -84,6 +93,7 @@ Window {
 
     BrowserBar {
         id: bar
+        visible: !webPage.pageFullscreen
         layer.enabled: OmawebApp.barLayer
         anchors.left: parent.left
         anchors.right: parent.right

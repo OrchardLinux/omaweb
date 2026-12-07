@@ -25,7 +25,10 @@
 
 namespace omaweb {
 
+class WaylandDisplay;
+
 enum class RenderMode {
+    WaylandSubsurface, // WPE renders DMA-BUFs, Qt paints the chrome in software
     OpenGL,   // Qt Quick renders with OpenGL ES: frames arrive as DMA-BUFs
     Software, // Qt Quick's software renderer: frames arrive in shared memory
 };
@@ -41,6 +44,7 @@ public:
     // Return true to take the buffer: the sink then calls bufferRendered()
     // once it is on screen and bufferReleased() when it stops showing it.
     virtual bool renderBuffer(WPEBuffer *buffer, const WPERectangle *damage, guint nDamage) = 0;
+    virtual bool setFullscreen(bool) = 0;
     virtual void setCursorName(const char *name) { Q_UNUSED(name); }
 
     // The page's editable element gained or lost the input focus, moved its
@@ -56,7 +60,7 @@ public:
 // DRM device behind it is looked up with EGL_EXT_device_query. In Software
 // mode eglDisplay is ignored and the display has no EGL and no DRM device.
 // Returns nullptr and sets error when the display cannot be used.
-WPEDisplay *createDisplay(RenderMode mode, void *eglDisplay, QString *error);
+WPEDisplay *createDisplay(RenderMode mode, void *eglDisplay, WaylandDisplay *, QString *error);
 
 // Queue the producer fence on the current render context before sampling.
 bool waitForRenderingFence(WPEBuffer *buffer);

@@ -14,11 +14,11 @@ url='https://github.com/OrchardLinux/omaweb'
 license=('MIT' 'CC-BY-3.0')
 # wpewebkit brings wpe-platform-2.0, EGL (mesa/libglvnd) and GLib.
 depends=(
-    'qt6-base' 'qt6-declarative' 'qt6-svg' 'wpewebkit' 'hicolor-icon-theme'
+    'qt6-base' 'qt6-declarative' 'qt6-svg' 'wpewebkit' 'wayland' 'libdrm' 'hicolor-icon-theme'
     'gst-plugins-base' 'gst-plugins-good' 'gst-plugins-bad' 'gst-libav'
 )
 optdepends=('gst-plugin-pipewire: native PipeWire audio output')
-makedepends=('cmake' 'ninja' 'pkgconf')
+makedepends=('cmake' 'ninja' 'pkgconf' 'wayland-protocols')
 source=("omaweb-${_commit}.tar.gz::${url}/archive/${_commit}.tar.gz")
 sha256sums=('SHA256')
 

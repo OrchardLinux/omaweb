@@ -22,12 +22,14 @@
 
 #include <functional>
 #include <optional>
+#include <memory>
 
 class QSGTexture;
 
 namespace omaweb {
 
 class BufferTileNode;
+class WaylandSubsurface;
 
 class WebView : public QQuickItem, public ViewSink
 {
@@ -48,6 +50,9 @@ class WebView : public QQuickItem, public ViewSink
     // How frames reach the screen: "gpu-dmabuf", "software-shm",
     // "mixed-shm-on-gpu", "mixed-dmabuf-on-software", or "none" before the
     // first frame. "mixed" means a copy per frame; renderProblem says why.
+    Q_PROPERTY(bool aboveChrome READ aboveChrome WRITE setAboveChrome NOTIFY aboveChromeChanged)
+    Q_PROPERTY(bool subsurfaceActive READ subsurfaceActive NOTIFY subsurfaceActiveChanged)
+    Q_PROPERTY(bool pageFullscreen READ pageFullscreen NOTIFY pageFullscreenChanged)
     Q_PROPERTY(QString renderPath READ renderPath NOTIFY renderPathChanged)
     Q_PROPERTY(QString renderProblem READ renderProblem NOTIFY renderPathChanged)
     // The page process was stopped to save memory; showing the page again
@@ -98,6 +103,10 @@ public:
     bool canGoForward() const;
     bool javascriptEnabled() const;
     bool filterActive() const { return m_filterAttached; }
+    bool aboveChrome() const { return m_aboveChrome; }
+    void setAboveChrome(bool);
+    bool subsurfaceActive() const { return m_subsurfaceActive; }
+    bool pageFullscreen() const { return m_pageFullscreen; }
     QString renderPath() const { return m_renderPath; }
     QString renderProblem() const { return m_renderProblem; }
     bool trimmed() const { return m_trimmed; }
@@ -171,6 +180,9 @@ Q_SIGNALS:
     void javascriptChanged();
     void filterActiveChanged();
     void renderPathChanged();
+    void aboveChromeChanged();
+    void subsurfaceActiveChanged();
+    void pageFullscreenChanged();
     void trimmedChanged();
     void readyChanged();
     void loadFailed(const QString &uri, const QString &message);
@@ -222,6 +234,7 @@ protected:
 
     // ViewSink
     bool renderBuffer(WPEBuffer *buffer, const WPERectangle *damage, guint nDamage) override;
+    bool setFullscreen(bool) override;
     void setCursorName(const char *name) override;
     void imeFocusIn(WPEInputMethodContext *context) override;
     void imeFocusOut(WPEInputMethodContext *context) override;
@@ -238,6 +251,11 @@ private:
     WebKitSettings *settings() const;
 
     void updateMapped();
+    void updateSurfaceMapping();
+    void updateSurfaceGeometry();
+    void updateFullscreenState();
+    void setPageFullscreen(bool);
+    void setSubsurfaceActive(bool);
     void updateSize();
     void applyPageCache();
     void applyFilter(const QString &host);
@@ -280,6 +298,11 @@ private:
     bool m_filterAttached = false;
     bool m_filterSuspended = false;
     QString m_filterHost;
+    std::unique_ptr<WaylandSubsurface> m_subsurface;
+    bool m_subsurfaceActive = false;
+    bool m_aboveChrome = false;
+    bool m_pageFullscreen = false;
+    Qt::WindowState m_beforeFullscreen = Qt::WindowNoState;
     bool m_mapped = false;
     bool m_pageCacheDefault = true;
 

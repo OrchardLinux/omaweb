@@ -30,6 +30,11 @@ App::App(QQmlEngine *engine, BrowserEngine *browser, bool controlEnabled, QObjec
     QGuiApplication::setQuitOnLastWindowClosed(!m_policy.resident());
 }
 
+bool App::subsurfacesEnabled() const
+{
+    return m_browser->wayland() != nullptr;
+}
+
 void App::setInstance(App *app)
 {
     s_app = app;

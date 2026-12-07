@@ -97,12 +97,22 @@ int main(int argc, char **argv)
     if (options->ping)
         return 1;
 
-    // Zero-copy frames need Qt Quick on OpenGL ES (DMA-BUF -> EGLImage) or on
-    // its software renderer (shared memory -> QPainter); Vulkan would mean a
-    // copy per frame.
+    // Choose the WPE rendering policy before WebKit starts any processes.
     const bool software = qgetenv("OMAWEB_RENDERER") == "software" || qgetenv("QT_QUICK_BACKEND") == "software";
     omaweb::BrowserEngine::configureGraphicsEnvironment(software);
-    if (!software && qgetenv("OMAWEB_GL_DEPTH_STENCIL") != "1") {
+    QGuiApplication app(argc, argv);
+    omaweb::BrowserEngine browser;
+    const auto forceSoftwareGL = qgetenv("LIBGL_ALWAYS_SOFTWARE").toLower();
+    const bool cpuGL = forceSoftwareGL == "1" || forceSoftwareGL == "yes" || forceSoftwareGL == "y"
+        || forceSoftwareGL == "true" || forceSoftwareGL == "t";
+    const bool direct = !cpuGL && !software && qgetenv("OMAWEB_RENDERER") != "opengl"
+        && qgetenv("OMAWEB_WAYLAND_SUBSURFACE") != "0" && qEnvironmentVariableIsEmpty("OMAWEB_SCREENSHOT")
+        && qgetenv("WEBKIT_SKIA_ENABLE_CPU_RENDERING") != "1" && browser.enableWaylandSubsurfaces();
+    if (direct) {
+        QQuickWindow::setDefaultAlphaBuffer(true);
+        qInfo("omaweb: Wayland DMA-BUF subsurfaces with software Qt chrome");
+    }
+    if (!direct && !software && qgetenv("OMAWEB_GL_DEPTH_STENCIL") != "1") {
         // The opaque window clips only axis-aligned rectangles.
         auto format = QSurfaceFormat::defaultFormat();
         format.setDepthBufferSize(0);
@@ -117,16 +127,14 @@ int main(int argc, char **argv)
     }
     if (qEnvironmentVariableIsEmpty("QV4_FORCE_INTERPRETER") && qgetenv("OMAWEB_QML_JIT") != "1")
         qputenv("QV4_FORCE_INTERPRETER", "1");
-    QQuickWindow::setGraphicsApi(software ? QSGRendererInterface::Software : QSGRendererInterface::OpenGL);
+    QQuickWindow::setGraphicsApi((software || direct) ? QSGRendererInterface::Software : QSGRendererInterface::OpenGL);
 
-    QGuiApplication app(argc, argv);
     QCoreApplication::setOrganizationName(QStringLiteral("omaweb"));
     QCoreApplication::setApplicationName(QStringLiteral("omaweb"));
     QCoreApplication::setApplicationVersion(QStringLiteral(OMAWEB_VERSION));
     QGuiApplication::setApplicationDisplayName(QStringLiteral("Omaweb"));
     QGuiApplication::setDesktopFileName(QStringLiteral("org.orchardlinux.omaweb"));
 
-    omaweb::BrowserEngine browser;
     QQmlApplicationEngine engine;
     engine.addImageProvider(QStringLiteral("fileicons"), new omaweb::FileIcons);
     engine.addImageProvider(QStringLiteral("lucide"), new omaweb::LucideIcons);

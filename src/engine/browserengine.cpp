@@ -1,6 +1,7 @@
 #include "browserengine.h"
 
 #include "webkitfilterstore.h"
+#include "waylandsubsurface.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -137,6 +138,12 @@ WebKitUserContentFilter *BrowserEngine::compiledFilter() const
     return m_filterStore ? m_filterStore->filter() : nullptr;
 }
 
+bool BrowserEngine::enableWaylandSubsurfaces()
+{
+    m_wayland = WaylandDisplay::probe();
+    return bool(m_wayland);
+}
+
 bool BrowserEngine::ensureDisplay(QQuickWindow *window, QString *error)
 {
     QSGRendererInterface *renderer = window ? window->rendererInterface() : nullptr;
@@ -146,7 +153,7 @@ bool BrowserEngine::ensureDisplay(QQuickWindow *window, QString *error)
         return false;
     }
     const bool software = renderer->graphicsApi() == QSGRendererInterface::Software;
-    const RenderMode wanted = software ? RenderMode::Software : RenderMode::OpenGL;
+    const RenderMode wanted = m_wayland ? RenderMode::WaylandSubsurface : software ? RenderMode::Software : RenderMode::OpenGL;
 
     if (m_display) {
         if (wanted != m_mode) {
@@ -174,7 +181,7 @@ bool BrowserEngine::ensureDisplay(QQuickWindow *window, QString *error)
                 *error = QStringLiteral("Qt's OpenGL context is not an EGL context");
             return false;
         }
-    } else if (qEnvironmentVariableIsEmpty("WEBKIT_SKIA_ENABLE_CPU_RENDERING")) {
+    } else if (wanted == RenderMode::Software && qEnvironmentVariableIsEmpty("WEBKIT_SKIA_ENABLE_CPU_RENDERING")) {
         // The page process inherits this: it paints with Skia on the CPU
         // instead of trying a GPU the device does not have. It must be set
         // before the first page process starts.
@@ -182,7 +189,7 @@ bool BrowserEngine::ensureDisplay(QQuickWindow *window, QString *error)
     }
 
     QString displayError;
-    m_display = createDisplay(wanted, eglDisplay, &displayError);
+    m_display = createDisplay(wanted, eglDisplay, m_wayland.get(), &displayError);
     if (!m_display) {
         if (error)
             *error = displayError;

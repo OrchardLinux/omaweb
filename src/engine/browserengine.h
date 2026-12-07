@@ -17,6 +17,7 @@ class QQuickWindow;
 namespace omaweb {
 
 class WebKitFilterStore;
+class WaylandDisplay;
 
 class BrowserEngine : public QObject
 {
@@ -36,6 +37,8 @@ public:
     // Creates the display on first use, matching the window's Qt Quick
     // renderer: OpenGL (zero-copy DMA-BUF frames) or software (shared-memory
     // frames). Every later window must use the same renderer.
+    bool enableWaylandSubsurfaces();
+    WaylandDisplay *wayland() const { return m_wayland.get(); }
     bool ensureDisplay(QQuickWindow *window, QString *error);
     WPEDisplay *display() const { return m_display; }
     RenderMode mode() const { return m_mode; }
@@ -66,6 +69,7 @@ private:
     void seedCookies(WebKitCookieManager *manager, const QString &path);
     int m_pendingCookies = 0;
 
+    std::unique_ptr<WaylandDisplay> m_wayland;
     WPEDisplay *m_display = nullptr;
     RenderMode m_mode = RenderMode::Software;
     WebKitWebContext *m_context = nullptr;

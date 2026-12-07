@@ -1,4 +1,5 @@
 #include "wpeplatform.h"
+#include "waylandsubsurface.h"
 
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
@@ -33,6 +34,7 @@ struct OmawebDisplay {
     EGLDisplay eglDisplay;
     WPEDRMDevice *drmDevice;
     char *drmProblem;
+    WPEBufferFormats *waylandFormats;
     gboolean explicitSync;
     WPEBufferFormats *opaqueFormats;
 };
@@ -140,7 +142,7 @@ static bool lookUpDrmDevice(OmawebDisplay *self)
 static gboolean omawebDisplayConnect(WPEDisplay *display, GError **error)
 {
     auto *self = OMAWEB_DISPLAY(display);
-    if (self->mode == RenderMode::Software)
+    if (self->mode != RenderMode::OpenGL)
         return TRUE;
     if (self->eglDisplay == EGL_NO_DISPLAY) {
         g_set_error_literal(error, WPE_DISPLAY_ERROR, WPE_DISPLAY_ERROR_CONNECTION_FAILED, "Qt has no EGL display");
@@ -175,7 +177,7 @@ static gpointer omawebDisplayGetEGLDisplay(WPEDisplay *display, GError **error)
 {
     auto *self = OMAWEB_DISPLAY(display);
     if (self->mode == RenderMode::Software || self->eglDisplay == EGL_NO_DISPLAY) {
-        g_set_error_literal(error, WPE_DISPLAY_ERROR, WPE_DISPLAY_ERROR_NOT_SUPPORTED, "Omaweb renders in software");
+        g_set_error_literal(error, WPE_DISPLAY_ERROR, WPE_DISPLAY_ERROR_NOT_SUPPORTED, "Omaweb has no UI EGL display");
         return nullptr;
     }
     return self->eglDisplay;
@@ -211,6 +213,8 @@ const FenceFunctions &fences()
 
 static gboolean supportsExplicitSync(OmawebDisplay *self)
 {
+    // A wl_buffer.release covers compositor reads. Without an explicit-sync
+    // Wayland protocol WPE monitors the producer fence before render_buffer.
     if (self->mode != RenderMode::OpenGL || qgetenv("OMAWEB_EXPLICIT_SYNC") == "0")
         return FALSE;
     const auto extensions = QByteArray(eglQueryString(self->eglDisplay, EGL_EXTENSIONS)).split(' ');
@@ -264,6 +268,7 @@ static void omawebDisplayFinalize(GObject *object)
     if (self->drmDevice)
         wpe_drm_device_unref(self->drmDevice);
     g_clear_object(&self->opaqueFormats);
+    g_clear_object(&self->waylandFormats);
     g_free(self->drmProblem);
     G_OBJECT_CLASS(omaweb_display_parent_class)->finalize(object);
 }
@@ -284,12 +289,14 @@ static void omaweb_display_class_init(OmawebDisplayClass *klass)
     displayClass->create_view = omawebDisplayCreateView;
     displayClass->create_toplevel = omawebDisplayCreateToplevel;
     displayClass->get_egl_display = omawebDisplayGetEGLDisplay;
+    displayClass->get_preferred_buffer_formats = [](WPEDisplay *display) -> WPEBufferFormats * {
+        auto *formats = OMAWEB_DISPLAY(display)->waylandFormats;
+        return formats ? WPE_BUFFER_FORMATS(g_object_ref(formats)) : nullptr;
+    };
     displayClass->use_explicit_sync = omawebDisplayUseExplicitSync;
     displayClass->get_drm_device = omawebDisplayGetDRMDevice;
     displayClass->create_input_method_context = omawebDisplayCreateInputMethodContext;
-    // get_keymap: WPE's default XKB keymap. get_preferred_buffer_formats:
-    // WPE's default asks the EGL display which DMA-BUF formats it imports
-    // (WPEDisplay.cpp, wpeDisplayPreferredBufferFormats).
+    // Without Wayland advertisements WPE falls back to querying the EGL display.
 }
 
 // --- toplevel --------------------------------------------------------------
@@ -348,6 +355,14 @@ static void omaweb_toplevel_class_init(OmawebToplevelClass *klass)
 {
     if (qgetenv("OMAWEB_WPE_PREFERRED_FORMATS") != "0")
         WPE_TOPLEVEL_CLASS(klass)->get_preferred_buffer_formats = omawebToplevelFormats;
+    WPE_TOPLEVEL_CLASS(klass)->set_fullscreen = [](WPEToplevel *top, gboolean fullscreen) -> gboolean {
+        ViewSink *sink = nullptr;
+        wpe_toplevel_foreach_view(top, [](WPEToplevel *, WPEView *view, gpointer data) -> gboolean {
+            *static_cast<ViewSink **>(data) = OMAWEB_VIEW(view)->sink;
+            return TRUE;
+        }, &sink);
+        return sink && sink->setFullscreen(fullscreen);
+    };
     WPE_TOPLEVEL_CLASS(klass)->resize = omawebToplevelResize;
 }
 
@@ -500,10 +515,14 @@ static void omaweb_im_context_class_init(OmawebIMContextClass *klass)
 
 namespace omaweb {
 
-WPEDisplay *createDisplay(RenderMode mode, void *eglDisplay, QString *error)
+WPEDisplay *createDisplay(RenderMode mode, void *eglDisplay, WaylandDisplay *wayland, QString *error)
 {
     auto *self = OMAWEB_DISPLAY(g_object_new(omaweb_display_get_type(), nullptr));
     self->mode = mode;
+    if (wayland) {
+        self->drmDevice = wpe_drm_device_ref(wayland->device);
+        self->waylandFormats = WPE_BUFFER_FORMATS(g_object_ref(wayland->formats));
+    }
     self->eglDisplay = mode == RenderMode::OpenGL && eglDisplay ? static_cast<EGLDisplay>(eglDisplay) : EGL_NO_DISPLAY;
     self->explicitSync = supportsExplicitSync(self);
     GError *gerror = nullptr;
