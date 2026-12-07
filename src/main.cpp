@@ -85,7 +85,7 @@ int main(int argc, char **argv)
     QCoreApplication::setApplicationName(QStringLiteral("omaweb"));
     QCoreApplication::setApplicationVersion(QStringLiteral(OMAWEB_VERSION));
     QGuiApplication::setApplicationDisplayName(QStringLiteral("Web"));
-    QGuiApplication::setDesktopFileName(QStringLiteral("org.orchardlinux.Omaweb"));
+    QGuiApplication::setDesktopFileName(QStringLiteral("org.orchardlinux.omaweb"));
 
     omaweb::BrowserEngine browser;
     QQmlApplicationEngine engine;

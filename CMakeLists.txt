@@ -60,7 +60,7 @@ if(OMAWEB_BUILD_APP)
     install(TARGETS omaweb RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
     install(FILES data/rules.json data/rules.version data/README.md
         DESTINATION ${CMAKE_INSTALL_DATADIR}/omaweb)
-    install(FILES data/org.orchardlinux.Omaweb.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+    install(FILES data/org.orchardlinux.omaweb.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 endif()
 
 if(OMAWEB_BUILD_TESTS)
