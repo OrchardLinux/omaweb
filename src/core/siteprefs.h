@@ -4,6 +4,7 @@
 // compared lowercased without a trailing dot.
 #pragma once
 
+#include <QHash>
 #include <QSet>
 #include <QString>
 
@@ -41,6 +42,34 @@ public:
 private:
     QString m_directory;
     QSet<QString> m_off;
+};
+
+// What each site was allowed or refused when it asked ("permissions" in the
+// configuration directory): one "host kind allow|deny" line per answer.
+// Kinds are short words: location, notifications, camera, microphone,
+// camera-microphone. A site is asked once per kind; the answer is kept.
+class SitePermissions
+{
+public:
+    enum class Answer { Ask, Allow, Deny };
+
+    explicit SitePermissions(const QString &directory = configDir());
+
+    QString filePath() const;
+    void reload();
+
+    Answer answer(const QString &host, const QString &kind) const;
+
+    // Keeps the answer, merged into the file under the same kind of lock
+    // as JavaScriptPrefs. Returns false when the file could not be written.
+    bool remember(const QString &host, const QString &kind, bool allowed, QString *error = nullptr);
+
+    // The file's lines as host -> kind -> allowed (unknown lines skipped).
+    static QHash<QString, QHash<QString, bool>> read(const QString &path);
+
+private:
+    QString m_directory;
+    QHash<QString, QHash<QString, bool>> m_answers;
 };
 
 } // namespace omaweb

@@ -101,6 +101,55 @@ private Q_SLOTS:
         qunsetenv("OMAWEB_CONFIG_DIR");
         QVERIFY(configDir().endsWith("/omaweb"));
     }
+
+    void permissionsAskFirstThenRemember()
+    {
+        QTemporaryDir dir;
+        const QString config = dir.filePath("omaweb");
+        SitePermissions permissions(config);
+        QCOMPARE(permissions.answer("example.com", "location"), SitePermissions::Answer::Ask);
+        QVERIFY(permissions.remember("Example.COM.", "location", true));
+        QVERIFY(permissions.remember("example.com", "camera", false));
+        QCOMPARE(permissions.answer("example.com", "location"), SitePermissions::Answer::Allow);
+        QCOMPARE(permissions.answer("example.com", "camera"), SitePermissions::Answer::Deny);
+        QCOMPARE(permissions.answer("example.com", "microphone"), SitePermissions::Answer::Ask);
+        QCOMPARE(permissions.answer("other.example", "location"), SitePermissions::Answer::Ask);
+
+        // Kept on disk, one sorted line per answer.
+        QFile file(permissions.filePath());
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), QByteArray("example.com camera deny\nexample.com location allow\n"));
+        SitePermissions again(config);
+        QCOMPARE(again.answer("example.com", "location"), SitePermissions::Answer::Allow);
+    }
+
+    void permissionsChangeAndMergeConcurrentWriters()
+    {
+        QTemporaryDir dir;
+        SitePermissions first(dir.path());
+        SitePermissions second(dir.path());
+        QVERIFY(first.remember("a.example", "location", true));
+        QVERIFY(second.remember("b.example", "notifications", false));
+        QVERIFY(first.remember("a.example", "location", false)); // changed mind
+        const auto answers = SitePermissions::read(first.filePath());
+        QCOMPARE(answers.value("a.example").value("location", true), false);
+        QCOMPARE(answers.value("b.example").value("notifications", true), false);
+    }
+
+    void permissionsSkipBadLines()
+    {
+        QTemporaryDir dir;
+        QFile file(dir.filePath("permissions"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("# comment\nexample.com location allow\nbroken line\nexample.com camera maybe\n\n");
+        file.close();
+        SitePermissions permissions(dir.path());
+        QCOMPARE(permissions.answer("example.com", "location"), SitePermissions::Answer::Allow);
+        QCOMPARE(permissions.answer("example.com", "camera"), SitePermissions::Answer::Ask);
+        QString error;
+        QVERIFY(!permissions.remember("", "location", true, &error));
+        QVERIFY(!permissions.remember("example.com", "two words", true, &error));
+    }
 };
 
 QTEST_GUILESS_MAIN(SitePrefsTest)

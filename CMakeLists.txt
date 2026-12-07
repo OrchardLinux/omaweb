@@ -21,6 +21,7 @@ add_library(omaweb_core STATIC
     src/core/address.cpp src/core/address.h
     src/core/filtercache.cpp src/core/filtercache.h
     src/core/options.cpp src/core/options.h
+    src/core/pagehelpers.cpp src/core/pagehelpers.h
     src/core/residentpolicy.cpp src/core/residentpolicy.h
     src/core/singleinstance.cpp src/core/singleinstance.h
     src/core/siteprefs.cpp src/core/siteprefs.h
@@ -66,7 +67,7 @@ endif()
 if(OMAWEB_BUILD_TESTS)
     enable_testing()
     find_package(Qt6 6.5 REQUIRED COMPONENTS Test)
-    foreach(name address siteprefs filtercache options residentpolicy singleinstance rules)
+    foreach(name address pagehelpers siteprefs filtercache options residentpolicy singleinstance rules)
         qt_add_executable(tst_${name} tests/tst_${name}.cpp)
         target_link_libraries(tst_${name} PRIVATE omaweb_core Qt6::Test)
         target_compile_definitions(tst_${name} PRIVATE OMAWEB_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")

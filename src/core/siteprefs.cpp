@@ -135,4 +135,92 @@ bool JavaScriptPrefs::setEnabled(const QString &rawHost, bool enabled, QString *
     return true;
 }
 
+SitePermissions::SitePermissions(const QString &directory)
+    : m_directory(directory)
+{
+    reload();
+}
+
+QString SitePermissions::filePath() const
+{
+    return m_directory + QLatin1String("/permissions");
+}
+
+void SitePermissions::reload()
+{
+    m_answers = read(filePath());
+}
+
+QHash<QString, QHash<QString, bool>> SitePermissions::read(const QString &path)
+{
+    QHash<QString, QHash<QString, bool>> answers;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+        return answers;
+    const QStringList lines = QString::fromUtf8(file.readAll()).split(QLatin1Char('\n'));
+    for (const QString &line : lines) {
+        const QStringList fields = line.section(QLatin1Char('#'), 0, 0).simplified().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        if (fields.size() != 3)
+            continue;
+        const QString host = normalizeHost(fields[0]);
+        const QString kind = fields[1].toLower();
+        const QString value = fields[2].toLower();
+        if (host.isEmpty() || (value != QLatin1String("allow") && value != QLatin1String("deny")))
+            continue;
+        answers[host].insert(kind, value == QLatin1String("allow"));
+    }
+    return answers;
+}
+
+SitePermissions::Answer SitePermissions::answer(const QString &host, const QString &kind) const
+{
+    const auto site = m_answers.constFind(normalizeHost(host));
+    if (site == m_answers.constEnd())
+        return Answer::Ask;
+    const auto it = site->constFind(kind.toLower());
+    if (it == site->constEnd())
+        return Answer::Ask;
+    return *it ? Answer::Allow : Answer::Deny;
+}
+
+bool SitePermissions::remember(const QString &rawHost, const QString &rawKind, bool allowed, QString *error)
+{
+    const QString host = normalizeHost(rawHost);
+    const QString kind = rawKind.trimmed().toLower();
+    if (host.isEmpty() || kind.isEmpty() || kind.contains(QLatin1Char(' '))) {
+        if (error)
+            *error = QStringLiteral("no host or kind");
+        return false;
+    }
+    if (!QDir().mkpath(m_directory)) {
+        if (error)
+            *error = QStringLiteral("cannot create %1").arg(m_directory);
+        return false;
+    }
+    FileLock lock(m_directory + QLatin1String("/.permissions-lock"));
+    if (!lock.locked()) {
+        if (error)
+            *error = QStringLiteral("cannot lock %1").arg(filePath());
+        return false;
+    }
+    QHash<QString, QHash<QString, bool>> answers = read(filePath());
+    answers[host].insert(kind, allowed);
+
+    QStringList lines;
+    for (auto site = answers.constBegin(); site != answers.constEnd(); ++site) {
+        for (auto it = site->constBegin(); it != site->constEnd(); ++it)
+            lines.append(site.key() + QLatin1Char(' ') + it.key() + QLatin1Char(' ') + (it.value() ? QLatin1String("allow") : QLatin1String("deny")));
+    }
+    std::sort(lines.begin(), lines.end());
+    const QByteArray contents = lines.join(QLatin1Char('\n')).toUtf8() + '\n';
+    QSaveFile file(filePath());
+    if (!file.open(QIODevice::WriteOnly) || file.write(contents) != contents.size() || !file.commit()) {
+        if (error)
+            *error = file.errorString();
+        return false;
+    }
+    m_answers = answers;
+    return true;
+}
+
 } // namespace omaweb
