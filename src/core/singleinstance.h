@@ -25,7 +25,9 @@ public:
         int exitCode = 0;
         QString output;
     };
-    using Handler = std::function<Reply(const QStringList &arguments)>;
+    // activationToken: the forwarding launch's XDG activation token (empty
+    // when it had none), for the primary to raise its window with.
+    using Handler = std::function<Reply(const QStringList &arguments, const QString &activationToken)>;
 
     // name is the socket file's name inside the runtime directory.
     explicit SingleInstance(const QString &name = QStringLiteral("omaweb"), QObject *parent = nullptr);
@@ -35,9 +37,11 @@ public:
     // XDG_RUNTIME_DIR is unset).
     QString socketPath() const;
 
-    // Sends arguments to a running primary. Returns its reply, or nullopt
-    // when no primary answers (none runs, or it did not answer in time).
-    std::optional<Reply> forward(const QStringList &arguments, int timeoutMs = 3000) const;
+    // Sends arguments (and this launch's XDG activation token, so the
+    // compositor lets the primary come to the front) to a running primary.
+    // Returns its reply, or nullopt when no primary answers (none runs, or it
+    // did not answer in time).
+    std::optional<Reply> forward(const QStringList &arguments, int timeoutMs = 3000, const QString &activationToken = {}) const;
 
     // Becomes the primary. A stale socket left by a crashed primary is
     // replaced; a live one is not. Returns false when another primary won.

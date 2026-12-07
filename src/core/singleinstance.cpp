@@ -60,7 +60,7 @@ QString SingleInstance::socketPath() const
 
 // Plain POSIX sockets: forwarding runs before any Qt application object
 // exists, so a second launch never touches the window system.
-std::optional<SingleInstance::Reply> SingleInstance::forward(const QStringList &arguments, int timeoutMs) const
+std::optional<SingleInstance::Reply> SingleInstance::forward(const QStringList &arguments, int timeoutMs, const QString &activationToken) const
 {
     const QByteArray path = QFile::encodeName(socketPath());
     sockaddr_un address{};
@@ -100,7 +100,10 @@ std::optional<SingleInstance::Reply> SingleInstance::forward(const QStringList &
         }
     };
 
-    const QByteArray message = encodeLine({{QStringLiteral("argv"), QJsonArray::fromStringList(arguments)}});
+    QJsonObject request{{QStringLiteral("argv"), QJsonArray::fromStringList(arguments)}};
+    if (!activationToken.isEmpty())
+        request.insert(QStringLiteral("activation"), activationToken);
+    const QByteArray message = encodeLine(request);
     qsizetype sent = 0;
     while (sent < message.size()) {
         if (!waitFor(POLLOUT))
@@ -175,7 +178,8 @@ void SingleInstance::onNewConnection()
             QStringList arguments;
             for (const QJsonValue &value : message.value(QStringLiteral("argv")).toArray())
                 arguments.append(value.toString());
-            const Reply reply = m_handler ? m_handler(arguments) : Reply{1, QString()};
+            const QString token = message.value(QStringLiteral("activation")).toString();
+            const Reply reply = m_handler ? m_handler(arguments, token) : Reply{1, QString()};
             socket->write(encodeLine({{QStringLiteral("exit"), reply.exitCode}, {QStringLiteral("out"), reply.output}}));
             socket->flush();
             socket->disconnectFromServer();
