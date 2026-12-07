@@ -54,6 +54,7 @@ public:
     // /usr/share/omaweb, or OMAWEB_DATA_DIR (running from a checkout).
     static QString dataDir();
 
+    static void configureGraphicsEnvironment(bool software);
     static const char *userAgentForWindow(QQuickWindow *window);
 
 Q_SIGNALS:

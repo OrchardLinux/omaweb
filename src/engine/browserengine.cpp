@@ -91,6 +91,25 @@ bool BrowserEngine::lowMemoryDevice()
     return bytes > 0 && bytes <= (qint64(2) << 30);
 }
 
+// Before Qt opens its own GL context and before a resident session can
+// spawn a WebKit process. Explicit driver and WebKit settings win.
+void BrowserEngine::configureGraphicsEnvironment(bool software)
+{
+    if (!qEnvironmentVariableIsSet("ZINK_IDLE_TRIM") && qgetenv("OMAWEB_ZINK_IDLE_TRIM") != "0")
+        qputenv("ZINK_IDLE_TRIM", "1");
+    if (!qEnvironmentVariableIsSet("WEBKIT_SKIA_MSAA_SAMPLE_COUNT")) {
+        const auto samples = qgetenv("OMAWEB_SKIA_MSAA");
+        if (samples == "4" || samples == "0")
+            qputenv("WEBKIT_SKIA_MSAA_SAMPLE_COUNT", samples);
+        else if (samples.isEmpty() && lowMemoryDevice())
+            qputenv("WEBKIT_SKIA_MSAA_SAMPLE_COUNT", "0");
+    }
+    const long cores = sysconf(_SC_NPROCESSORS_ONLN);
+    if (!software && cores > 0 && cores <= 2 && !qEnvironmentVariableIsSet("WEBKIT_SKIA_GPU_PAINTING_THREADS")
+        && qgetenv("OMAWEB_SKIA_THREADS_AUTO") != "1")
+        qputenv("WEBKIT_SKIA_GPU_PAINTING_THREADS", "1");
+}
+
 static WebKitMemoryPressureSettings *pressureSettings(unsigned limitMiB, double interval)
 {
     auto *settings = webkit_memory_pressure_settings_new();

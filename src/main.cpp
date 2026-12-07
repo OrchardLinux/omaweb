@@ -100,6 +100,7 @@ int main(int argc, char **argv)
     // its software renderer (shared memory -> QPainter); Vulkan would mean a
     // copy per frame.
     const bool software = qgetenv("OMAWEB_RENDERER") == "software" || qgetenv("QT_QUICK_BACKEND") == "software";
+    omaweb::BrowserEngine::configureGraphicsEnvironment(software);
     QQuickWindow::setGraphicsApi(software ? QSGRendererInterface::Software : QSGRendererInterface::OpenGL);
 
     QGuiApplication app(argc, argv);

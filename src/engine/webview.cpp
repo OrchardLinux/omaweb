@@ -673,6 +673,33 @@ void WebView::evaluateJavaScript(const QString &script, ScriptReply done)
         }, new ScriptReply(std::move(done)));
 }
 
+static void applyFeatureOverrides(WebKitSettings *settings)
+{
+    QList<QByteArray> overrides = qgetenv("OMAWEB_WPE_FEATURES").split(',');
+    const auto compositor = qgetenv("OMAWEB_COMPOSITOR");
+    if (compositor == "texmap")
+        overrides.prepend("-UseSkiaForComposition");
+    else if (compositor == "skia")
+        overrides.prepend("+UseSkiaForComposition");
+    if (overrides.size() == 1 && overrides.first().isEmpty())
+        return;
+
+    WebKitFeatureList *features = webkit_settings_get_all_features();
+    for (QByteArray entry : overrides) {
+        entry = entry.trimmed();
+        if (entry.isEmpty())
+            continue;
+        const bool enabled = entry.startsWith('+');
+        auto *feature = webkit_feature_list_find(features, entry.constData() + 1);
+        if (!feature || (!enabled && !entry.startsWith('-'))) {
+            qWarning("omaweb: unknown WPE feature override: %s", entry.constData());
+            continue;
+        }
+        webkit_settings_set_feature_enabled(settings, feature, enabled);
+    }
+    webkit_feature_list_unref(features);
+}
+
 void WebView::createWebView()
 {
     if (m_webView || !m_window)
@@ -692,15 +719,21 @@ void WebView::createWebView()
     WebKitSettings *settings = webkit_settings_new();
     webkit_settings_set_user_agent(settings, BrowserEngine::userAgentForWindow(m_window));
     webkit_settings_set_enable_smooth_scrolling(settings, FALSE);
-    // Media plays only after a tap (Berkay Kösebay, omarchy-a#193).
-    webkit_settings_set_media_playback_requires_user_gesture(settings, TRUE);
+    const bool autoplay = qgetenv("OMAWEB_ALLOW_AUTOPLAY") == "1";
+    webkit_settings_set_media_playback_requires_user_gesture(settings, !autoplay);
+    webkit_settings_set_enable_mediasource(settings, TRUE);
+    webkit_settings_set_enable_media_capabilities(settings, TRUE);
+    webkit_settings_set_enable_webgl(settings, qgetenv("OMAWEB_WEBGL") != "0");
+    webkit_settings_set_enable_developer_extras(settings, qgetenv("OMAWEB_DEVTOOLS") == "1"
+        || !qEnvironmentVariableIsEmpty("WEBKIT_INSPECTOR_HTTP_SERVER") || !qEnvironmentVariableIsEmpty("WEBKIT_INSPECTOR_SERVER"));
     webkit_settings_set_enable_media(settings, TRUE);
     webkit_settings_set_media_playback_allows_inline(settings, TRUE);
+    applyFeatureOverrides(settings);
     const auto pageCache = qgetenv("OMAWEB_PAGE_CACHE");
     m_pageCacheDefault = pageCache == "1" || (pageCache != "0" && !BrowserEngine::lowMemoryDevice());
 
     m_contentManager = webkit_user_content_manager_new();
-    WebKitWebsitePolicies *policies = webkit_website_policies_new_with_policies("autoplay", WEBKIT_AUTOPLAY_DENY, nullptr);
+    WebKitWebsitePolicies *policies = webkit_website_policies_new_with_policies("autoplay", autoplay ? WEBKIT_AUTOPLAY_ALLOW : WEBKIT_AUTOPLAY_DENY, nullptr);
 
     m_webView = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW,
         "display", engine->display(),
