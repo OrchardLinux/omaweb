@@ -133,7 +133,7 @@ int main(int argc, char **argv)
         if (QIcon::themeName().isEmpty())
             QIcon::setThemeName(QStringLiteral("hicolor"));
         fprintf(stderr, "omaweb test: icon %s\n",
-            QIcon::fromTheme(QStringLiteral("org.orchardlinux.omaweb")).isNull() ? "missing" : "found");
+            QIcon::fromTheme(QStringLiteral("omarchy-browser")).isNull() ? "missing" : "found");
         const int delay = qEnvironmentVariableIsSet("OMAWEB_SCREENSHOT_DELAY") ? qEnvironmentVariableIntValue("OMAWEB_SCREENSHOT_DELAY") : 10;
         QTimer::singleShot(delay * 1000, &app, [shot] {
             int status = 1;

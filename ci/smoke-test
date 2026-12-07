@@ -24,7 +24,8 @@ pacman -U --noconfirm /out/omaweb-*.pkg.tar.zst
 # The shell's font, and Qt's SVG support, which Omarchy A's desktop has
 # (icons are SVG).
 pacman -S --noconfirm --needed ttf-jetbrains-mono-nerd qt6-svg >/dev/null
-# The desktop entry's icon is in the package, where icon themes look.
+# The desktop entry's icon (Omarchy's browser icon) is in the package,
+# where icon themes look.
 icon=$(sed -n 's/^Icon=//p' /usr/share/applications/org.orchardlinux.omaweb.desktop)
 test -n "$icon" && test -s "/usr/share/icons/hicolor/scalable/apps/$icon.svg" \
   || { echo "the desktop entry's icon ($icon) is not in hicolor" >&2; exit 1; }

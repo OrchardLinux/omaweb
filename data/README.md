@@ -1,3 +1,15 @@
+# Omarchy's browser icon
+
+Omaweb's desktop entry names `omarchy-browser`, upstream Omarchy's browser
+icon, so every Omarchy icon set shows its own browser drawing for it.
+`omarchy-browser.svg` is the one shown where no set draws one: upstream's
+Papercraft drawing (`icons/papercraft/omarchy-browser.svg.tpl` at
+omacom/omarchy e6aec9716dbb8748e0d4e66ff927cb7b04a2e17a, the commit
+Omarchy A pins) drawn once in the default theme's (Jade Horse's) colours
+with Omarchy A's palette roles (`omarchy-theme-icon-palette`). It is
+Omarchy's work, MIT licensed: copyright David Heinemeier Hansson, see
+`OMARCHY-LICENSE`, installed beside Omaweb's own license.
+
 # Content filter rules
 
 `rules.json` is a WebKit content-blocker list: third-party HTTP(S) requests to
