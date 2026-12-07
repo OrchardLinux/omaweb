@@ -73,14 +73,18 @@ Window {
         opacity: url === "" || url === "about:blank" ? 0 : 1
     }
 
-    ErrorPage {
+    Loader {
         anchors.fill: webPage
-        page: webPage
-        phone: window.phone
+        active: OmawebApp.eagerPopups || webPage.errorKind !== ""
+        sourceComponent: ErrorPage {
+            page: webPage
+            phone: window.phone
+        }
     }
 
     BrowserBar {
         id: bar
+        layer.enabled: OmawebApp.barLayer
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: window.phone ? undefined : parent.top
@@ -94,18 +98,42 @@ Window {
     }
 
 
-    DownloadRow {
-        page: webPage
-        phone: window.phone
+    Loader {
+        active: OmawebApp.eagerPopups || webPage.downloadState !== ""
         width: window.phone ? parent.width : 380
         x: window.phone ? 0 : parent.width - width - 12
-        // Above whichever of bar or strip is out.
         y: window.phone ? parent.height - bar.height + bar.shift - height : bar.height + 12
+        sourceComponent: DownloadRow {
+            page: webPage
+            phone: window.phone
+        }
     }
 
-    Popups {
+    Loader {
+        id: popupLoader
         anchors.fill: parent
-        page: webPage
-        focus: open
+        property bool popupOpen: false
+        active: OmawebApp.eagerPopups || popupOpen
+        focus: popupOpen
+        function popup() {
+            popupOpen = true
+            return item
+        }
+        sourceComponent: Popups {
+            page: webPage
+            focus: open
+            onClosed: popupLoader.popupOpen = false
+        }
+    }
+
+    Connections {
+        target: webPage
+        function onOptionMenuRequested(items) { popupLoader.popup().showOptionMenu(items) }
+        function onLinkMenuRequested(uri) { popupLoader.popup().showLinkMenu(uri) }
+        function onImageMenuRequested(uri, linkUri) { popupLoader.popup().showImageMenu(uri, linkUri) }
+        function onScriptDialogRequested(kind, host, message, defaultText) { popupLoader.popup().showScriptDialog(kind, host, message, defaultText) }
+        function onAuthenticationRequested(host, realm, retry) { popupLoader.popup().showAuthentication(host, realm, retry) }
+        function onFileChooserRequested(accept, multiple, recent) { popupLoader.popup().showFileChooser(accept, multiple, recent) }
+        function onPermissionRequested(kind, host) { popupLoader.popup().showPermission(kind, host) }
     }
 }

@@ -12,6 +12,7 @@
 #include <QGuiApplication>
 #include <QIcon>
 #include <QStandardPaths>
+#include <QSurfaceFormat>
 #include <QQmlApplicationEngine>
 #include <QQuickWindow>
 #include <QTimer>
@@ -101,6 +102,21 @@ int main(int argc, char **argv)
     // copy per frame.
     const bool software = qgetenv("OMAWEB_RENDERER") == "software" || qgetenv("QT_QUICK_BACKEND") == "software";
     omaweb::BrowserEngine::configureGraphicsEnvironment(software);
+    if (!software && qgetenv("OMAWEB_GL_DEPTH_STENCIL") != "1") {
+        // The opaque window clips only axis-aligned rectangles.
+        auto format = QSurfaceFormat::defaultFormat();
+        format.setDepthBufferSize(0);
+        format.setStencilBufferSize(0);
+        format.setAlphaBufferSize(0);
+        format.setSamples(0);
+        QSurfaceFormat::setDefaultFormat(format);
+        // Qt Quick also uses this flag to allocate the RHI swapchain's
+        // depth/stencil renderbuffer and to select its 2D painter order.
+        qputenv("QSG_NO_DEPTH_BUFFER", "1");
+        QQuickWindow::setDefaultAlphaBuffer(false);
+    }
+    if (qEnvironmentVariableIsEmpty("QV4_FORCE_INTERPRETER") && qgetenv("OMAWEB_QML_JIT") != "1")
+        qputenv("QV4_FORCE_INTERPRETER", "1");
     QQuickWindow::setGraphicsApi(software ? QSGRendererInterface::Software : QSGRendererInterface::OpenGL);
 
     QGuiApplication app(argc, argv);
@@ -113,6 +129,7 @@ int main(int argc, char **argv)
     omaweb::BrowserEngine browser;
     QQmlApplicationEngine engine;
     engine.addImageProvider(QStringLiteral("fileicons"), new omaweb::FileIcons);
+    engine.addImageProvider(QStringLiteral("lucide"), new omaweb::LucideIcons);
     omaweb::App omawebApp(&engine, &browser, options->enableControl);
     omaweb::App::setInstance(&omawebApp);
 

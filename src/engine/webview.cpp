@@ -1139,7 +1139,13 @@ QSGNode *WebView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
     if (engine->mode() == RenderMode::OpenGL) {
         auto *node = oldNode ? static_cast<FrameNode *>(oldNode) : new FrameNode;
         node->collectExpired();
-        if (source && WPE_IS_BUFFER_DMA_BUF(shown)) {
+        if (!waitForRenderingFence(shown)) {
+            // A failed producer must never be sampled, including on redraw.
+            delete node;
+            node = nullptr;
+            path = QStringLiteral("none");
+            problem = QStringLiteral("WebKit rendering fence failed");
+        } else if (source && WPE_IS_BUFFER_DMA_BUF(shown)) {
             const quint32 format = wpe_buffer_dma_buf_get_format(WPE_BUFFER_DMA_BUF(shown));
             const bool opaque = format == formatXRGB8888 || format == formatXBGR8888
                 || (m_allowOpaque && viewIsOpaque(wpeView()));
@@ -1159,7 +1165,7 @@ QSGNode *WebView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
             if (problem.isEmpty())
                 problem = QStringLiteral("WebKit sent shared memory although a DRM device was given");
         }
-        if (node->texture())
+        if (node && node->texture())
             node->setRect(boundingRect());
         else {
             delete node;

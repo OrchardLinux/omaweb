@@ -30,7 +30,7 @@ target_include_directories(omaweb_core PUBLIC src)
 target_link_libraries(omaweb_core PUBLIC Qt6::Core Qt6::Network)
 
 if(OMAWEB_BUILD_APP)
-    find_package(Qt6 6.5 REQUIRED COMPONENTS Gui Quick DBus)
+    find_package(Qt6 6.5 REQUIRED COMPONENTS Gui Quick DBus Svg)
     find_package(PkgConfig REQUIRED)
     # wpe-platform-2.0 is part of the wpewebkit package; egl, gio and libpsl
     # (the public-suffix list) come with mesa/libglvnd, glib2 and libsoup3,
@@ -65,16 +65,16 @@ if(OMAWEB_BUILD_APP)
             qml/FileRow.qml
             qml/GlyphButton.qml
             qml/Icon.qml
-            qml/Icons.js
             qml/MenuRow.qml
             qml/Popups.qml
             qml/T.qml
     )
+    qt_add_resources(omaweb "icons" PREFIX "/" FILES data/lucide.svg)
     target_include_directories(omaweb PRIVATE src src/engine)
     target_compile_definitions(omaweb PRIVATE
         OMAWEB_VERSION="${PROJECT_VERSION}"
         OMAWEB_DATADIR="${CMAKE_INSTALL_FULL_DATADIR}/omaweb")
-    target_link_libraries(omaweb PRIVATE omaweb_core Qt6::Gui Qt6::Quick Qt6::DBus PkgConfig::WPE)
+    target_link_libraries(omaweb PRIVATE omaweb_core Qt6::Gui Qt6::Quick Qt6::DBus Qt6::Svg PkgConfig::WPE)
 
     install(TARGETS omaweb RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
     install(FILES data/rules.json data/rules.version data/README.md

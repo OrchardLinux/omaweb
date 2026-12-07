@@ -59,9 +59,12 @@ Item {
         return ""
     }
 
+    signal closed()
+
     function close() {
         kind = ""
         popups.page.forceActiveFocus()
+        closed()
     }
 
     // Beside a menu: close it. Beside a dialog: nothing; it needs an answer.
@@ -72,56 +75,57 @@ Item {
             close()
     }
 
+    function showOptionMenu(items) {
+        popups.options = items
+        popups.multiple = false
+        popups.kind = "select"
+    }
+    function showLinkMenu(uri) {
+        popups.menuUri = uri
+        popups.menuLink = uri
+        popups.kind = "link"
+    }
+    function showImageMenu(uri, linkUri) {
+        popups.menuUri = uri
+        popups.menuLink = linkUri
+        popups.kind = "image"
+    }
+    function showScriptDialog(kind, host, message, defaultText) {
+        popups.scriptKind = kind
+        popups.scriptHost = host
+        popups.scriptMessage = kind === "leave" && message === "" ? qsTr("Leave this page? What you changed may not be saved.") : message
+        promptField.text = defaultText
+        popups.kind = "script"
+        if (kind === "prompt")
+            promptField.input.forceActiveFocus()
+    }
+    function showAuthentication(host, realm, retry) {
+        popups.authHost = host
+        popups.authRealm = realm
+        popups.authRetry = retry
+        userField.text = ""
+        passwordField.text = ""
+        popups.kind = "auth"
+        userField.input.forceActiveFocus()
+    }
+    function showFileChooser(accept, multiple, recent) {
+        popups.accept = accept
+        popups.recent = recent
+        popups.folder = recent.length === 0 ? popups.home : ""
+        popups.kind = "files"
+    }
+    function showPermission(kind, host) {
+        popups.permissionKind = kind
+        popups.permissionHost = host
+        popups.kind = "permission"
+    }
+
     Connections {
         target: popups.page
-        function onOptionMenuRequested(items) {
-            popups.options = items
-            popups.multiple = false
-            popups.kind = "select"
-        }
         function onOptionMenuClosed() { if (popups.kind === "select") popups.close() }
-        function onLinkMenuRequested(uri) {
-            popups.menuUri = uri
-            popups.menuLink = uri
-            popups.kind = "link"
-        }
-        function onImageMenuRequested(uri, linkUri) {
-            popups.menuUri = uri
-            popups.menuLink = linkUri
-            popups.kind = "image"
-        }
-        function onScriptDialogRequested(kind, host, message, defaultText) {
-            popups.scriptKind = kind
-            popups.scriptHost = host
-            popups.scriptMessage = kind === "leave" && message === "" ? qsTr("Leave this page? What you changed may not be saved.") : message
-            promptField.text = defaultText
-            popups.kind = "script"
-            if (kind === "prompt")
-                promptField.input.forceActiveFocus()
-        }
         function onScriptDialogClosed() { if (popups.kind === "script") popups.close() }
-        function onAuthenticationRequested(host, realm, retry) {
-            popups.authHost = host
-            popups.authRealm = realm
-            popups.authRetry = retry
-            userField.text = ""
-            passwordField.text = ""
-            popups.kind = "auth"
-            userField.input.forceActiveFocus()
-        }
         function onAuthenticationClosed() { if (popups.kind === "auth") popups.close() }
-        function onFileChooserRequested(accept, multiple, recent) {
-            popups.accept = accept
-            popups.recent = recent
-            popups.folder = recent.length === 0 ? popups.home : ""
-            popups.kind = "files"
-        }
         function onFileChooserClosed() { if (popups.kind === "files") popups.close() }
-        function onPermissionRequested(kind, host) {
-            popups.permissionKind = kind
-            popups.permissionHost = host
-            popups.kind = "permission"
-        }
         function onPermissionClosed() { if (popups.kind === "permission") popups.close() }
     }
 

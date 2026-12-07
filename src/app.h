@@ -24,6 +24,8 @@ class App : public QObject
     QML_SINGLETON
 
     Q_PROPERTY(bool resident READ resident NOTIFY residentChanged)
+    Q_PROPERTY(bool eagerPopups READ eagerPopups CONSTANT)
+    Q_PROPERTY(bool barLayer READ barLayer CONSTANT)
     // Tests (CI's pictures): OMAWEB_TEST_COLLAPSE=0..1 holds the phone bar
     // at that point of its collapse; -1 (unset) leaves it to scrolling.
     Q_PROPERTY(double testCollapse READ testCollapse CONSTANT)
@@ -34,6 +36,11 @@ public:
     static void setInstance(App *app);
 
     bool resident() const { return m_policy.resident(); }
+    static bool eagerPopups() { return qgetenv("OMAWEB_EAGER_POPUPS") == "1"; }
+    static bool barLayer()
+    {
+        return qgetenv("OMAWEB_BAR_LAYER") == "1" && QQuickWindow::graphicsApi() == QSGRendererInterface::OpenGL;
+    }
     static double testCollapse()
     {
         bool ok = false;

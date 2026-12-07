@@ -58,6 +58,9 @@ public:
 // Returns nullptr and sets error when the display cannot be used.
 WPEDisplay *createDisplay(RenderMode mode, void *eglDisplay, QString *error);
 
+// Queue the producer fence on the current render context before sampling.
+bool waitForRenderingFence(WPEBuffer *buffer);
+
 RenderMode displayMode(WPEDisplay *display);
 // Whether WebKit was given a DRM device (and so can send DMA-BUFs), and if
 // not, why not.
