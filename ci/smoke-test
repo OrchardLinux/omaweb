@@ -10,7 +10,8 @@
 #              iPod touch-sized screen (every button whole, nothing past them)
 #   collapse-HOST-STEP.png  the phone bar held at 0, 35, 70 and 100 % of its
 #              collapse into the strip, for a host with subdomains and a
-#              path, one without, a long one and an IP address (the page
+#              path, one without, a long one, an IP address and a page with
+#              Back shown (the page
 #              need not load: the bar shows the address either way)
 # Fails when Omaweb does not start, a QML file reports an error, or a
 # picture is missing.
@@ -21,6 +22,10 @@ set -euo pipefail
 bash /packages/ci/prepare-pacman
 pacman -U --noconfirm /out/omaweb-*.pkg.tar.zst
 pacman -S --noconfirm --needed ttf-jetbrains-mono-nerd >/dev/null || true
+# The desktop entry's icon is in the package, where icon themes look.
+icon=$(sed -n 's/^Icon=//p' /usr/share/applications/org.orchardlinux.omaweb.desktop)
+test -n "$icon" && test -s "/usr/share/icons/hicolor/scalable/apps/$icon.svg" \
+  || { echo "the desktop entry's icon ($icon) is not in hicolor" >&2; exit 1; }
 useradd -m tablet 2>/dev/null || true
 install -d -o tablet -m 700 /run/user/1000-tablet
 cat > /tmp/phone.json <<'JSON'
@@ -50,6 +55,7 @@ run() {
   fi
 }
 run start.png phone
+grep -q 'omaweb test: icon found' /tmp/start.png.log || { echo "Qt does not find the icon" >&2; exit 1; }
 run page.png phone "file:///tmp/page.html#alert"
 run tablet.png tablet https://example.com/
 DELAY=10 run full-xr.png xr "http://news.ycombinator.com/item?id=1"
@@ -60,11 +66,13 @@ DELAY=10 run full-ipod.png ipod "http://news.ycombinator.com/item?id=1"
 : > /out/address-x.txt
 for screen in xr ipod; do
   for site in "news news.ycombinator.com/item?id=1" "plain example.com/" \
-              "long a-very-long-subdomain-name.another-level.example.co.uk/some/long/path" "ip 192.168.1.10:8080/admin"; do
+              "long a-very-long-subdomain-name.another-level.example.co.uk/some/long/path" "ip 192.168.1.10:8080/admin" \
+              "back file:///tmp/page.html#back"; do
     name=${site%% *} address=${site#* }
+    case $address in *://*) ;; *) address=http://$address ;; esac
     for step in 0 25 50 75 100; do
       value=$(awk -v s="$step" 'BEGIN { printf "%.2f", s / 100 }')
-      EXTRA_ENV="OMAWEB_TEST_COLLAPSE=$value" DELAY=6 run "collapse-$screen-$name-$step.png" "$screen" "http://$address"
+      EXTRA_ENV="OMAWEB_TEST_COLLAPSE=$value" DELAY=6 run "collapse-$screen-$name-$step.png" "$screen" "$address"
       x=$(sed -n 's/.*omaweb test: collapse [0-9.]* domain x \([-0-9.]*\).*/\1/p' "/tmp/collapse-$screen-$name-$step.png.log" | tail -1)
       echo "$screen $name $step ${x:-none}" | tee -a /out/address-x.txt
     done

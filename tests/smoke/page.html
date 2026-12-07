@@ -10,4 +10,7 @@
   // The alert dialog shows over the page once it has drawn.
   if (location.hash === "#alert")
     setTimeout(() => alert("Your changes were saved."), 1500)
+  // A second history entry: the bar shows Back.
+  if (location.hash === "#back")
+    setTimeout(() => { location.hash = "#back-two" }, 300)
 </script>

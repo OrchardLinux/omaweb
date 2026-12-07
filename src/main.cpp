@@ -10,6 +10,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QGuiApplication>
+#include <QIcon>
 #include <QQmlApplicationEngine>
 #include <QQuickWindow>
 #include <QTimer>
@@ -117,6 +118,9 @@ int main(int argc, char **argv)
     // Tests (CI's smoke run): OMAWEB_SCREENSHOT=FILE saves the first window
     // OMAWEB_SCREENSHOT_DELAY seconds (default 10) after start, then quits.
     if (const QString shot = qEnvironmentVariable("OMAWEB_SCREENSHOT"); !shot.isEmpty()) {
+        // ... and says whether its desktop entry's icon is found.
+        fprintf(stderr, "omaweb test: icon %s\n",
+            QIcon::fromTheme(QStringLiteral("org.orchardlinux.omaweb")).isNull() ? "missing" : "found");
         const int delay = qEnvironmentVariableIsSet("OMAWEB_SCREENSHOT_DELAY") ? qEnvironmentVariableIntValue("OMAWEB_SCREENSHOT_DELAY") : 10;
         QTimer::singleShot(delay * 1000, &app, [shot] {
             int status = 1;

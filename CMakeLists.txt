@@ -79,6 +79,9 @@ if(OMAWEB_BUILD_APP)
     install(FILES data/rules.json data/rules.version data/README.md
         DESTINATION ${CMAKE_INSTALL_DATADIR}/omaweb)
     install(FILES data/org.orchardlinux.omaweb.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+    # Its own icon, for every install and every icon set that shows apps'
+    # own icons; Omarchy A's sets draw over it by name.
+    install(FILES data/org.orchardlinux.omaweb.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
 endif()
 
 if(OMAWEB_BUILD_TESTS)
