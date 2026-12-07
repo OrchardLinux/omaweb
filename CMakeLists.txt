@@ -59,6 +59,7 @@ if(OMAWEB_BUILD_APP)
             qml/DialogButton.qml
             qml/DialogField.qml
             qml/DownloadRow.qml
+            qml/EditField.qml
             qml/ErrorPage.qml
             qml/FileIcon.qml
             qml/FileRow.qml
@@ -96,4 +97,13 @@ if(OMAWEB_BUILD_TESTS)
         add_test(NAME ${name} COMMAND tst_${name})
         set_tests_properties(${name} PROPERTIES TIMEOUT 60 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     endforeach()
+    if(OMAWEB_BUILD_APP)
+        # The QML text field, driven with keys and taps (Qt Quick Test).
+        find_package(Qt6 6.5 REQUIRED COMPONENTS QuickTest)
+        qt_add_executable(tst_editfield tests/tst_editfield.cpp)
+        target_link_libraries(tst_editfield PRIVATE Qt6::QuickTest Qt6::Quick)
+        target_compile_definitions(tst_editfield PRIVATE QUICK_TEST_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}/tests/qml")
+        add_test(NAME editfield COMMAND tst_editfield)
+        set_tests_properties(editfield PROPERTIES TIMEOUT 60 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endif()
 endif()

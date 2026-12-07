@@ -16,7 +16,7 @@ Rectangle {
     border.width: 1
     border.color: input.activeFocus ? Theme.accent : Theme.line
 
-    TextInput {
+    EditField {
         id: input
         anchors.fill: parent
         anchors.leftMargin: 12
@@ -29,7 +29,7 @@ Rectangle {
         font.pixelSize: 14
         clip: true
         inputMethodHints: Qt.ImhNoPredictiveText
-        cursorDelegate: Rectangle { width: 2; color: Theme.bright; visible: input.cursorVisible }
+        caretColor: Theme.bright
         onAccepted: field.accepted()
     }
     T {
