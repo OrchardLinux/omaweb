@@ -5,6 +5,7 @@
 // frames, input, the content filter, per-site JavaScript) stays here.
 #pragma once
 
+#include "../core/devbuild.h"
 #include "wpeplatform.h"
 
 #include <wpe/webkit.h>
@@ -207,7 +208,6 @@ Q_SIGNALS:
 
 protected:
     QSGNode *updatePaintNode(QSGNode *node, UpdatePaintNodeData *) override;
-    void releaseResources() override;
     void geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry) override;
     void itemChange(ItemChange change, const ItemChangeData &value) override;
     void componentComplete() override;
@@ -299,14 +299,12 @@ private:
     QString m_renderProblem;
     bool m_warnedMixed = false;
 
-    // Render-thread state (touched only in updatePaintNode/releaseResources).
     WPEBuffer *m_boundBuffer = nullptr; // the buffer the texture or image shows (not referenced)
     bool m_unseenFrames = false; // frames were taken as shown without being drawn (GUI thread, read in sync)
-    unsigned m_textureId = 0;
-    QSGTexture *m_texture = nullptr;
-    QSize m_textureSize;
-    bool m_textureNative = false; // wraps our EGLImage texture (not an upload)
-    bool m_textureOpaque = false;
+    const bool m_cacheTextures = OMAWEB_DEV_SWITCH("OMAWEB_CACHE_BUFFER_TEXTURES") != "0";
+    const bool m_allowOpaque = OMAWEB_DEV_SWITCH("OMAWEB_OPAQUE_WEBVIEW") != "0";
+    QString m_lastReportedPath;
+    QString m_lastReportedProblem;
     QImage m_frameImage; // software: wraps the shared memory, no copy
 
     // Input method.

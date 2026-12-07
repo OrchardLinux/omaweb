@@ -1,7 +1,11 @@
 #include "wpeplatform.h"
 
+#include "../core/devbuild.h"
+
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
+
+#include <libdrm/drm_fourcc.h>
 
 #include <QByteArray>
 #include <QList>
@@ -26,6 +30,7 @@ struct OmawebDisplay {
     EGLDisplay eglDisplay;
     WPEDRMDevice *drmDevice;
     char *drmProblem;
+    WPEBufferFormats *opaqueFormats;
 };
 struct OmawebDisplayClass {
     WPEDisplayClass parent_class;
@@ -41,6 +46,7 @@ G_DEFINE_TYPE(OmawebDisplay, omaweb_display, WPE_TYPE_DISPLAY)
 
 struct OmawebToplevel {
     WPEToplevel parent_instance;
+    bool opaque;
 };
 struct OmawebToplevelClass {
     WPEToplevelClass parent_class;
@@ -55,6 +61,7 @@ G_DEFINE_TYPE(OmawebToplevel, omaweb_toplevel, WPE_TYPE_TOPLEVEL)
 struct OmawebView {
     WPEView parent_instance;
     ViewSink *sink;
+    WPERectangle opaqueRect;
 };
 struct OmawebViewClass {
     WPEViewClass parent_class;
@@ -185,6 +192,7 @@ static void omawebDisplayFinalize(GObject *object)
     auto *self = OMAWEB_DISPLAY(object);
     if (self->drmDevice)
         wpe_drm_device_unref(self->drmDevice);
+    g_clear_object(&self->opaqueFormats);
     g_free(self->drmProblem);
     G_OBJECT_CLASS(omaweb_display_parent_class)->finalize(object);
 }
@@ -226,10 +234,48 @@ static gboolean omawebToplevelResize(WPEToplevel *toplevel, int width, int heigh
     return TRUE;
 }
 
+// The display exposes WPE's real EGL formats and modifiers. An opaque
+// toplevel can prefer XRGB without changing what transparent views see.
+static WPEBufferFormats *omawebToplevelFormats(WPEToplevel *toplevel)
+{
+    if (!reinterpret_cast<OmawebToplevel *>(toplevel)->opaque)
+        return nullptr;
+    auto *display = wpe_toplevel_get_display(toplevel);
+    auto *self = OMAWEB_DISPLAY(display);
+    if (self->opaqueFormats)
+        return self->opaqueFormats;
+    auto *formats = wpe_display_get_preferred_buffer_formats(display);
+    if (!formats)
+        return nullptr;
+
+    auto *builder = wpe_buffer_formats_builder_new(wpe_buffer_formats_get_device(formats));
+    for (guint g = 0; g < wpe_buffer_formats_get_n_groups(formats); ++g) {
+        const auto usage = wpe_buffer_formats_get_group_usage(formats, g);
+        wpe_buffer_formats_builder_append_group(builder, wpe_buffer_formats_get_group_device(formats, g), usage);
+        const auto count = wpe_buffer_formats_get_group_n_formats(formats, g);
+        for (bool preferred : {true, false}) {
+            for (guint f = 0; f < count; ++f) {
+                const auto code = wpe_buffer_formats_get_format_fourcc(formats, g, f);
+                const bool opaque = usage == WPE_BUFFER_FORMAT_USAGE_RENDERING
+                    && (code == DRM_FORMAT_XRGB8888 || code == DRM_FORMAT_XBGR8888);
+                if (preferred != opaque)
+                    continue;
+                auto *mods = wpe_buffer_formats_get_format_modifiers(formats, g, f);
+                for (guint m = 0; m < mods->len; ++m)
+                    wpe_buffer_formats_builder_append_format(builder, code, g_array_index(mods, guint64, m));
+            }
+        }
+    }
+    self->opaqueFormats = wpe_buffer_formats_builder_end(builder);
+    return self->opaqueFormats;
+}
+
 static void omaweb_toplevel_init(OmawebToplevel *) { }
 
 static void omaweb_toplevel_class_init(OmawebToplevelClass *klass)
 {
+    if (OMAWEB_DEV_SWITCH("OMAWEB_WPE_PREFERRED_FORMATS") != "0")
+        WPE_TOPLEVEL_CLASS(klass)->get_preferred_buffer_formats = omawebToplevelFormats;
     WPE_TOPLEVEL_CLASS(klass)->resize = omawebToplevelResize;
 }
 
@@ -251,6 +297,30 @@ static void omawebViewSetCursorFromName(WPEView *view, const char *name)
         sink->setCursorName(name);
 }
 
+bool omaweb::viewIsOpaque(WPEView *view)
+{
+    const int w = wpe_view_get_width(view);
+    const int h = wpe_view_get_height(view);
+    const auto &rect = OMAWEB_VIEW(view)->opaqueRect;
+    return w > 0 && h > 0 && rect.x == 0 && rect.y == 0 && rect.width >= w && rect.height >= h;
+}
+
+static void omawebViewSetOpaqueRectangles(WPEView *view, WPERectangle *rects, guint count)
+{
+    // One rectangle covering the whole view is WebKit's opaque background
+    // hint. Keep blending for partial regions and absent hints.
+    OMAWEB_VIEW(view)->opaqueRect = count == 1 ? rects[0] : WPERectangle{};
+    if (auto *top = wpe_view_get_toplevel(view)) {
+        auto *self = reinterpret_cast<OmawebToplevel *>(top);
+        const bool opaque = omaweb::viewIsOpaque(view);
+        if (self->opaque != opaque) {
+            self->opaque = opaque;
+            if (WPE_TOPLEVEL_GET_CLASS(top)->get_preferred_buffer_formats)
+                wpe_toplevel_preferred_buffer_formats_changed(top);
+        }
+    }
+}
+
 static void omaweb_view_init(OmawebView *self)
 {
     self->sink = nullptr;
@@ -259,6 +329,7 @@ static void omaweb_view_init(OmawebView *self)
 static void omaweb_view_class_init(OmawebViewClass *klass)
 {
     auto *viewClass = WPE_VIEW_CLASS(klass);
+    viewClass->set_opaque_rectangles = omawebViewSetOpaqueRectangles;
     viewClass->render_buffer = omawebViewRenderBuffer;
     viewClass->set_cursor_from_name = omawebViewSetCursorFromName;
 }
