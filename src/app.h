@@ -29,7 +29,7 @@ class App : public QObject
     Q_PROPERTY(double testCollapse READ testCollapse CONSTANT)
 
 public:
-    App(QQmlEngine *engine, BrowserEngine *browser, QObject *parent = nullptr);
+    App(QQmlEngine *engine, BrowserEngine *browser, bool controlEnabled, QObject *parent = nullptr);
     static App *create(QQmlEngine *, QJSEngine *);
     static void setInstance(App *app);
 
@@ -43,7 +43,8 @@ public:
 
     // Handles a command line, our own or a forwarded one, with the XDG
     // activation token of the launch it came from (empty: none).
-    SingleInstance::Reply handle(const QStringList &arguments, const QString &activationToken = {});
+    SingleInstance::Reply handle(const Options &options, const QString &activationToken);
+    void handleForwarded(const QStringList &arguments, const QString &token, SingleInstance::Respond respond);
 
     // The system is short of memory (GMemoryMonitor): hidden pages go.
     void memoryPressure() { m_policy.memoryPressure(); }
@@ -73,6 +74,7 @@ private:
 
     QQmlEngine *m_engine;
     BrowserEngine *m_browser;
+    const bool m_controlEnabled;
     ResidentPolicy m_policy;
     QPointer<QQuickWindow> m_main;
     QList<QPointer<QQuickWindow>> m_windows;

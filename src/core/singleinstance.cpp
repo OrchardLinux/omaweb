@@ -9,6 +9,7 @@
 #include <QJsonObject>
 #include <QLocalSocket>
 #include <QLockFile>
+#include <QPointer>
 #include <QStandardPaths>
 
 #include <cerrno>
@@ -157,7 +158,12 @@ bool SingleInstance::listen(Handler handler)
     }
     QLocalServer::removeServer(path);
     m_server.setSocketOptions(QLocalServer::UserAccessOption);
-    return m_server.listen(path);
+    if (!m_server.listen(path))
+        return false;
+    if (QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner))
+        return true;
+    m_server.close();
+    return false;
 }
 
 void SingleInstance::onNewConnection()
@@ -176,15 +182,18 @@ void SingleInstance::onNewConnection()
             if (newline < 0)
                 return;
             const QJsonObject message = QJsonDocument::fromJson(buffer.left(newline)).object();
-            buffer.clear();
+            // Exactly one request per connection, even while JavaScript is pending.
+            disconnect(socket, &QLocalSocket::readyRead, this, nullptr);
             QStringList arguments;
             for (const QJsonValue &value : message.value(QStringLiteral("argv")).toArray())
                 arguments.append(value.toString());
             const QString token = message.value(QStringLiteral("activation")).toString();
-            const Reply reply = m_handler ? m_handler(arguments, token) : Reply{1, QString()};
-            socket->write(encodeLine({{QStringLiteral("exit"), reply.exitCode}, {QStringLiteral("out"), reply.output}}));
-            socket->flush();
-            socket->disconnectFromServer();
+            m_handler(arguments, token, [socket = QPointer<QLocalSocket>(socket)](Reply reply) {
+                if (!socket || socket->state() != QLocalSocket::ConnectedState)
+                    return;
+                socket->write(encodeLine({{QStringLiteral("exit"), reply.exitCode}, {QStringLiteral("out"), reply.output}}));
+                socket->disconnectFromServer();
+            });
         });
     }
 }

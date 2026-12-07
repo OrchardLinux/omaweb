@@ -44,6 +44,23 @@ std::optional<Options> parseOptions(const QStringList &arguments, QString *error
             options.noRemote = true;
         } else if (arg == QLatin1String("--enable-control")) {
             options.enableControl = true;
+        } else if (arg == QLatin1String("--eval") || arg == QLatin1String("--navigate") || arg == QLatin1String("--info")) {
+            if (options.control != ControlCommand::None) {
+                if (error)
+                    *error = QStringLiteral("choose one control command");
+                return std::nullopt;
+            }
+            if (arg == QLatin1String("--info")) {
+                options.control = ControlCommand::Info;
+            } else {
+                if (++i == arguments.size()) {
+                    if (error)
+                        *error = QStringLiteral("%1 needs an argument").arg(arg);
+                    return std::nullopt;
+                }
+                options.control = arg == QLatin1String("--eval") ? ControlCommand::Eval : ControlCommand::Navigate;
+                options.controlArgument = arguments.at(i);
+            }
         } else if (arg == QLatin1String("--profile") || arg == QLatin1String("--seed-cookies")) {
             if (++i == arguments.size() || arguments.at(i).isEmpty() || arguments.at(i).startsWith(QLatin1String("--"))) {
                 if (error)
@@ -97,7 +114,10 @@ QString usageText()
         "  --profile DIR            Keep config, data, cache and the socket in DIR (OMAWEB_PROFILE)\n"
         "  --seed-cookies FILE      Load cookies from JSON at startup (OMAWEB_SEED_COOKIES)\n"
         "  --no-remote              Start without forwarding to a running instance\n"
-        "  --enable-control         Listen on the profile socket with --no-remote\n"
+        "  --enable-control         Allow control commands on the private socket at startup\n"
+        "  --eval SCRIPT            Run a JavaScript function body and print its JSON result\n"
+        "  --navigate URL           Navigate the main window\n"
+        "  --info                   Print the main view’s status as JSON\n"
         "  --new-window             Open a new window in the running instance\n"
         "  --ping                   Exit 0 when a primary instance is ready, 1 otherwise\n"
         "  --quit                   Stop a running instance\n");

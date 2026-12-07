@@ -33,7 +33,12 @@ void print(const QString &text, FILE *stream)
 // another one, so make it absolute before forwarding.
 QStringList resolveFileArguments(QStringList arguments)
 {
-    for (QString &arg : arguments) {
+    for (qsizetype i = 0; i < arguments.size(); ++i) {
+        QString &arg = arguments[i];
+        if (arg == QLatin1String("--eval") || arg == QLatin1String("--navigate")) {
+            ++i; // Keep script bodies and control URLs verbatim.
+            continue;
+        }
         if (!arg.startsWith(QLatin1Char('-')) && !arg.startsWith(QLatin1Char('/')) && !arg.contains(QLatin1String("://"))
             && QFileInfo(arg).isFile())
             arg = QFileInfo(arg).absoluteFilePath();
@@ -77,10 +82,14 @@ int main(int argc, char **argv)
         qputenv("OMAWEB_SEED_COOKIES", QFile::encodeName(QFileInfo(options->seedCookiesFile).absoluteFilePath()));
     omaweb::SingleInstance instance;
     if (!options->noRemote) {
-        if (const auto reply = instance.forward(arguments, 3000, activationToken)) {
+        if (const auto reply = instance.forward(arguments, options->control == omaweb::ControlCommand::Eval ? 60000 : 3000, activationToken)) {
             print(reply->output, reply->exitCode ? stderr : stdout);
             return reply->exitCode;
         }
+    }
+    if (options->control != omaweb::ControlCommand::None) {
+        print(QStringLiteral("omaweb: no reply from the primary instance\n"), stderr);
+        return 1;
     }
     if (options->quit)
         return 0;
@@ -103,10 +112,12 @@ int main(int argc, char **argv)
     omaweb::BrowserEngine browser;
     QQmlApplicationEngine engine;
     engine.addImageProvider(QStringLiteral("fileicons"), new omaweb::FileIcons);
-    omaweb::App omawebApp(&engine, &browser);
+    omaweb::App omawebApp(&engine, &browser, options->enableControl);
     omaweb::App::setInstance(&omawebApp);
 
-    if ((!options->noRemote || options->enableControl) && !instance.listen([&omawebApp](const QStringList &forwarded, const QString &token) { return omawebApp.handle(forwarded, token); })) {
+    if ((!options->noRemote || options->enableControl) && !instance.listen([&omawebApp](const QStringList &forwarded, const QString &token, omaweb::SingleInstance::Respond respond) {
+            omawebApp.handleForwarded(forwarded, token, std::move(respond));
+        })) {
         if (options->noRemote) {
             print(QStringLiteral("omaweb: cannot listen on the profile socket\n"), stderr);
             return 1;
@@ -124,7 +135,7 @@ int main(int argc, char **argv)
     if (memoryMonitor)
         g_signal_connect(memoryMonitor, "low-memory-warning", G_CALLBACK(onLowMemory), &omawebApp);
 
-    const omaweb::SingleInstance::Reply reply = omawebApp.handle(arguments, activationToken);
+    const omaweb::SingleInstance::Reply reply = omawebApp.handle(*options, activationToken);
     print(reply.output, reply.exitCode ? stderr : stdout);
     if (reply.exitCode)
         return reply.exitCode;

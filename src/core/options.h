@@ -12,6 +12,8 @@ namespace omaweb {
 
 inline constexpr int defaultIdleTrimMinutes = 5;
 
+enum class ControlCommand { None, Eval, Navigate, Info };
+
 struct Options {
     bool help = false;
     bool resident = false;   // --resident: closing hides; processes stay warm
@@ -20,6 +22,8 @@ struct Options {
     bool newWindow = false;  // --new-window
     bool noRemote = false;
     bool enableControl = false; // listen even on a standalone profile
+    ControlCommand control = ControlCommand::None;
+    QString controlArgument;
     QString profileDir;
     QString seedCookiesFile;
     bool ping = false;       // --ping: exit 0 when a ready instance runs

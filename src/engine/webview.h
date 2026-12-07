@@ -11,6 +11,7 @@
 
 #include <QAtomicInt>
 #include <QImage>
+#include <QJsonObject>
 #include <QPointer>
 #include <QQuickItem>
 #include <QtQml/qqmlregistration.h>
@@ -19,6 +20,7 @@
 #include <QTimer>
 #include <QVariantList>
 
+#include <functional>
 #include <optional>
 
 class QSGTexture;
@@ -86,6 +88,9 @@ public:
 
     QString url() const;
     QString title() const;
+    QJsonObject infoSnapshot() const;
+    using ScriptReply = std::function<void(bool, const QString &)>;
+    void evaluateJavaScript(const QString &script, ScriptReply done);
     QString siteHost() const;
     bool loading() const;
     double progress() const;

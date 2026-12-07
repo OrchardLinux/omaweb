@@ -611,6 +611,68 @@ WebKitSettings *WebView::settings() const
     return m_webView ? webkit_web_view_get_settings(m_webView) : nullptr;
 }
 
+// WPE 2.54 does not expose the PID of a view. Walk our children (including
+// the sandbox launcher) on request. With several page processes the PID is
+// ambiguous, so report zero instead of attributing another window's work.
+static qint64 webProcessPid()
+{
+    QList<qint64> pending{QCoreApplication::applicationPid()};
+    qint64 found = 0;
+    while (!pending.isEmpty()) {
+        const QString base = QStringLiteral("/proc/%1/").arg(pending.takeLast());
+        const QDir tasks(base + QStringLiteral("task"));
+        for (const QString &tid : tasks.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+            QFile children(tasks.filePath(tid + QStringLiteral("/children")));
+            if (!children.open(QIODevice::ReadOnly))
+                continue;
+            for (const QByteArray &child : children.readAll().simplified().split(' ')) {
+                const qint64 pid = child.toLongLong();
+                if (!pid)
+                    continue;
+                QFile comm(QStringLiteral("/proc/%1/comm").arg(pid));
+                if (!comm.open(QIODevice::ReadOnly))
+                    continue;
+                const QByteArray name = comm.readAll().trimmed();
+                if (name == "WPEWebProcess") {
+                    if (found && found != pid)
+                        return 0;
+                    found = pid;
+                } else if (name == "bwrap")
+                    pending.append(pid);
+            }
+        }
+    }
+    return found;
+}
+
+QJsonObject WebView::infoSnapshot() const
+{
+    return {{"url", url()}, {"title", title()}, {"loading", loading()}, {"progress", progress()},
+            {"renderPath", renderPath()}, {"renderProblem", renderProblem()}, {"ready", ready()},
+            {"webProcessPid", m_webView && !trimmed() ? webProcessPid() : 0}};
+}
+
+void WebView::evaluateJavaScript(const QString &script, ScriptReply done)
+{
+    if (!m_webView || trimmed())
+        return done(false, QStringLiteral("no active page"));
+    webkit_web_view_call_async_javascript_function(m_webView, script.toUtf8(), -1, nullptr, nullptr, nullptr, nullptr,
+        [](GObject *source, GAsyncResult *result, gpointer data) {
+            std::unique_ptr<ScriptReply> reply(static_cast<ScriptReply *>(data));
+            GError *error = nullptr;
+            JSCValue *value = webkit_web_view_call_async_javascript_function_finish(WEBKIT_WEB_VIEW(source), result, &error);
+            if (!value) {
+                (*reply)(false, QString::fromUtf8(error ? error->message : "JavaScript evaluation failed"));
+                g_clear_error(&error);
+                return;
+            }
+            gchar *json = jsc_value_is_undefined(value) ? g_strdup("null") : jsc_value_to_json(value, 0);
+            (*reply)(json != nullptr, json ? QString::fromUtf8(json) : QStringLiteral("result cannot be serialized as JSON"));
+            g_free(json);
+            g_object_unref(value);
+        }, new ScriptReply(std::move(done)));
+}
+
 void WebView::createWebView()
 {
     if (m_webView || !m_window)

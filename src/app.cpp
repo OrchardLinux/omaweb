@@ -10,6 +10,7 @@
 
 #include <QGuiApplication>
 #include <QQmlComponent>
+#include <QJsonDocument>
 
 namespace omaweb {
 
@@ -17,10 +18,11 @@ namespace {
 App *s_app = nullptr;
 }
 
-App::App(QQmlEngine *engine, BrowserEngine *browser, QObject *parent)
+App::App(QQmlEngine *engine, BrowserEngine *browser, bool controlEnabled, QObject *parent)
     : QObject(parent)
     , m_engine(engine)
     , m_browser(browser)
+    , m_controlEnabled(controlEnabled)
 {
     m_policy.setResident(residentByDefault(configDir()));
     m_policy.setIdleTrimMs(qint64(idleTrimMinutesByDefault(BrowserEngine::lowMemoryDevice()) * 60000));
@@ -53,14 +55,45 @@ bool App::hideOnClose(QQuickWindow *window) const
     return m_policy.resident() && window == m_main;
 }
 
-SingleInstance::Reply App::handle(const QStringList &arguments, const QString &activationToken)
+void App::handleForwarded(const QStringList &arguments, const QString &token, SingleInstance::Respond respond)
+{
+    QString error;
+    const auto options = parseOptions(arguments, &error);
+    if (!options)
+        return respond({2, QStringLiteral("omaweb: %1\n").arg(error)});
+    if (options->control == ControlCommand::None)
+        return respond(handle(*options, token));
+    if (!m_controlEnabled)
+        return respond({2, QStringLiteral("control disabled\n")});
+
+    if (options->control == ControlCommand::Navigate) {
+        if (options->controlArgument.isEmpty())
+            return respond({2, QStringLiteral("empty URL\n")});
+        if (auto *window = ensureMainWindow()) {
+            present(window);
+            if (auto *view = viewOf(window)) {
+                view->load(options->controlArgument);
+                return respond({});
+            }
+        }
+    }
+    WebView *view = viewOf(m_main);
+    if (!view)
+        return respond({1, QStringLiteral("no main view\n")});
+    if (options->control == ControlCommand::Info) {
+        const auto json = QJsonDocument(view->infoSnapshot()).toJson(QJsonDocument::Compact);
+        return respond({0, QString::fromUtf8(json) + QLatin1Char('\n')});
+    }
+    if (options->control == ControlCommand::Eval) {
+        view->evaluateJavaScript(options->controlArgument, [respond](bool ok, const QString &result) {
+            respond({ok ? 0 : 1, result + QLatin1Char('\n')});
+        });
+    }
+}
+
+SingleInstance::Reply App::handle(const Options &options, const QString &activationToken)
 {
     m_activationToken = activationToken;
-    QString error;
-    const std::optional<Options> parsed = parseOptions(arguments, &error);
-    if (!parsed)
-        return {2, QStringLiteral("omaweb: %1\n").arg(error)};
-    const Options &options = *parsed;
     if (options.help)
         return {0, usageText()};
     if (options.quit) {
