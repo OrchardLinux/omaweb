@@ -21,4 +21,4 @@ and measured on the iPhone 5. The ad and tracker list comes from AdAway
 - How it works: [docs/engine.md](docs/engine.md)
 - Building and testing: [docs/development.md](docs/development.md)
 
-GPL-2.0-or-later.
+MIT. The AdAway-derived list in data/ is CC BY 3.0.
