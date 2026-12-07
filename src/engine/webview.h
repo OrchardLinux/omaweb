@@ -182,6 +182,10 @@ Q_SIGNALS:
     void permissionRequested(const QString &kind, const QString &host);
     void permissionClosed();
     void linkMenuRequested(const QString &uri);
+    // A one-finger drag (or the wheel) went 16 pt further one way: +1 the
+    // finger moved up (the page scrolls down), -1 down. From the input
+    // forwarded to WebKit, not from the page, so it costs nothing.
+    void dragged(int direction);
     void imageMenuRequested(const QString &uri, const QString &linkUri);
 
 protected:
@@ -295,6 +299,11 @@ private:
 
     std::optional<QPointF> m_lastPointer;
     QSet<int> m_touchIds; // touch points WebKit currently knows as down
+
+    // Drag direction for the bar (dragged()).
+    int m_dragId = -1;
+    qreal m_dragLastY = 0;
+    qreal m_dragTravel = 0;
 
     // A finger held still: the long-press menu.
     QTimer m_longPressTimer;

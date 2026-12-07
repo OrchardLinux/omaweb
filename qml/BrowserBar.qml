@@ -38,40 +38,72 @@ Rectangle {
         y: bar.atBottom ? 0 : parent.height - 1
     }
 
-    Row {
+    // Reload turns into Stop only for a load that lasts: shown after 300 ms
+    // of loading, then kept at least 300 ms, so quick navigations never
+    // flicker between the two.
+    property bool stopShown: false
+    property bool stopHeld: false
+    Timer {
+        id: stopDelay
+        interval: 300
+        onTriggered: {
+            if (bar.page.loading) {
+                bar.stopShown = true
+                bar.stopHeld = true
+                stopHold.restart()
+            }
+        }
+    }
+    Timer {
+        id: stopHold
+        interval: 300
+        onTriggered: {
+            bar.stopHeld = false
+            if (!bar.page.loading)
+                bar.stopShown = false
+        }
+    }
+    Connections {
+        target: bar.page
+        function onLoadingChanged() {
+            if (bar.page.loading) {
+                stopDelay.restart()
+            } else {
+                stopDelay.stop()
+                if (!bar.stopHeld)
+                    bar.stopShown = false
+            }
+        }
+    }
+
+    Item {
         id: row
         x: bar.atBottom ? 8 : 12
         y: 8
         width: parent.width - 2 * x
         height: 46
-        spacing: 4
 
-        GlyphButton {
+        BarCell {
             id: back
             icon: "arrow-left"
-            visible: bar.controls && bar.page.canGoBack
-            Accessible.name: qsTr("Back")
+            shown: bar.controls && bar.page.canGoBack
+            buttonName: qsTr("Back")
             onClicked: bar.page.goBack()
         }
-        GlyphButton {
+        BarCell {
             id: forward
+            x: back.width
             icon: "arrow-right"
-            visible: bar.controls && bar.page.canGoForward
-            Accessible.name: qsTr("Forward")
+            shown: bar.controls && bar.page.canGoForward
+            buttonName: qsTr("Forward")
             onClicked: bar.page.goForward()
         }
 
         Rectangle {
             id: field
+            x: back.width + forward.width
             height: 46
-            width: {
-                let w = row.width
-                for (const b of [back, forward, js, reload]) {
-                    if (b.visible)
-                        w -= b.width + row.spacing
-                }
-                return w
-            }
+            width: row.width - back.width - forward.width - js.width - reload.width
             color: Theme.field
             border.width: 1
             border.color: bar.editing ? Theme.accent : Theme.line
@@ -81,7 +113,9 @@ Rectangle {
             Icon {
                 id: searchGlyph
                 name: "search"
-                visible: field.searchLook
+                opacity: field.searchLook ? 1 : 0
+                visible: opacity > 0
+                Behavior on opacity { NumberAnimation { duration: 130 } }
                 color: bar.editing ? Theme.accent : Theme.sec
                 x: 14
                 anchors.verticalCenter: parent.verticalCenter
@@ -89,6 +123,7 @@ Rectangle {
             TextInput {
                 id: input
                 x: field.searchLook ? 42 : 14
+                Behavior on x { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
                 width: parent.width - x - 14
                 height: parent.height
                 verticalAlignment: TextInput.AlignVCenter
@@ -137,23 +172,27 @@ Rectangle {
             }
         }
 
-        GlyphButton {
+        BarCell {
             id: js
+            x: field.x + field.width
+            fieldOnRight: false
             icon: "code"
             // Off: the same glyph dimmed. Nothing else in the bar dims, so
             // dim can only mean off.
             color: bar.page.javascriptEnabled ? Theme.fg : Theme.muted
-            visible: bar.controls && bar.page.siteHost !== ""
-            Accessible.name: bar.page.javascriptEnabled ? qsTr("Turn JavaScript off on %1").arg(bar.page.siteHost)
-                                                        : qsTr("Turn JavaScript on on %1").arg(bar.page.siteHost)
+            shown: bar.controls && bar.page.siteHost !== ""
+            buttonName: bar.page.javascriptEnabled ? qsTr("Turn JavaScript off on %1").arg(bar.page.siteHost)
+                                                   : qsTr("Turn JavaScript on on %1").arg(bar.page.siteHost)
             onClicked: bar.page.toggleJavaScript()
         }
-        GlyphButton {
+        BarCell {
             id: reload
-            icon: bar.page.loading ? "x" : "rotate-cw"
-            visible: bar.controls
-            Accessible.name: bar.page.loading ? qsTr("Stop") : qsTr("Reload")
-            onClicked: bar.page.reloadOrStop()
+            x: js.x + js.width
+            fieldOnRight: false
+            icon: bar.stopShown ? "x" : "rotate-cw"
+            shown: bar.controls
+            buttonName: bar.stopShown ? qsTr("Stop") : qsTr("Reload")
+            onClicked: bar.stopShown ? bar.page.stop() : bar.page.reload()
         }
     }
 
