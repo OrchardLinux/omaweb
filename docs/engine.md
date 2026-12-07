@@ -1,8 +1,10 @@
 # How Omaweb is put together
 
 ```
-qml/BrowserWindow.qml    a window: bar + WebView            (UI)
-qml/PlaceholderBar.qml   placeholder bar                    (UI, replaced)
+qml/BrowserWindow.qml    a window: page, bar, error page, download row, pop-ups
+qml/BrowserBar.qml       the bar (bottom on phones, top on iPads)
+qml/Popups.qml           menus and dialogs WebKit asks for   (expose.pen, "Omaweb")
+src/theme.*              the Omarchy theme's colours (colors.toml)
 src/engine/webview.*     WebView, the Qt Quick item         (contract for the UI)
 src/engine/wpeplatform.* WPE Platform display/view/IME for Qt
 src/engine/browserengine.* shared WebKit context, session, filter
@@ -71,3 +73,24 @@ content filter ready; the page process starts with the first window shown,
 because it needs Qt's renderer to choose between the GPU and the software
 path. `omaweb --ping` exits 0 when a browser is ready, `omaweb --quit` ends it.
 
+
+### Pop-ups
+
+WebKit's WPE port draws no dialogs. Each request is kept, with a
+reference, until the interface answers it through `WebView`:
+
+| Page asks for | WebKit signal | Answer |
+|---|---|---|
+| `<select>` list | `show-option-menu` | `chooseOption`, `closeOptionMenu`; WebKit's `close` closes it too |
+| `alert`/`confirm`/`prompt`, leave this page | `script-dialog` | `answerScriptDialog` (`webkit_script_dialog_confirm_set_confirmed`, `_prompt_set_text`, `_close`) |
+| HTTP sign-in | `authenticate` | `authenticate` (a session-only `WebKitCredential`), `cancelAuthentication` |
+| certificate it cannot verify | `load-failed-with-tls-errors` | the error page: `continueAnyway` (`webkit_network_session_allow_tls_certificate_for_host`), `leaveErrorPage` |
+| `<input type=file>` | `run-file-chooser` | `chooseFiles` / `cancelFileChooser`; recent files from `recently-used.xbel` |
+| location, notifications, camera, microphone | `permission-request`, `query-permission-state` | `answerPermission`, kept per site in `~/.config/omaweb/permissions` |
+| a notification | `show-notification` | sent to the shell's notification centre over D-Bus |
+| a download | the session's `download-started`, unsupported types | the download row; files go to `~/Downloads` |
+| long press on a link or image | `context-menu` (a long press sends WebKit a secondary click) | `load`, `copyText`, `copyImage`, `saveUri` |
+
+A `<select multiple>` is drawn by WebKit inside the page as a list box and
+never asks; the menu's several-choice mode (with Done) is there for when it
+does.

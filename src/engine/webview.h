@@ -16,6 +16,8 @@
 #include <QtQml/qqmlregistration.h>
 #include <QRegion>
 #include <QSet>
+#include <QTimer>
+#include <QVariantList>
 
 #include <optional>
 
@@ -51,6 +53,26 @@ class WebView : public QQuickItem, public ViewSink
     Q_PROPERTY(bool trimmed READ trimmed NOTIFY trimmedChanged)
     // A blank page has finished loading (the warm start is ready).
     Q_PROPERTY(bool ready READ ready NOTIFY readyChanged)
+    // The address as the bar shows it: no scheme, no "www.".
+    Q_PROPERTY(QString displayUrl READ displayUrl NOTIFY urlChanged)
+
+    // The page could not be shown. errorKind: "" (no error), "offline"
+    // (no network), "unreachable" (the site did not answer) or
+    // "certificate" (its certificate could not be verified; continueAnyway()
+    // or leaveErrorPage()). errorHost is the site, errorDetail the engine's
+    // code ("net::ERR_NAME_NOT_RESOLVED", "net::ERR_CERT_DATE_INVALID").
+    Q_PROPERTY(QString errorKind READ errorKind NOTIFY errorChanged)
+    Q_PROPERTY(QString errorHost READ errorHost NOTIFY errorChanged)
+    Q_PROPERTY(QString errorDetail READ errorDetail NOTIFY errorChanged)
+
+    // The newest download of this window. downloadState: "" (none),
+    // "running", "finished" or "failed".
+    Q_PROPERTY(QString downloadState READ downloadState NOTIFY downloadChanged)
+    Q_PROPERTY(QString downloadName READ downloadName NOTIFY downloadChanged)
+    Q_PROPERTY(QString downloadMimeType READ downloadMimeType NOTIFY downloadChanged)
+    Q_PROPERTY(double downloadReceived READ downloadReceived NOTIFY downloadChanged)
+    Q_PROPERTY(double downloadTotal READ downloadTotal NOTIFY downloadChanged)
+    Q_PROPERTY(double downloadProgress READ downloadProgress NOTIFY downloadChanged)
 
 public:
     explicit WebView(QQuickItem *parent = nullptr);
@@ -69,6 +91,16 @@ public:
     QString renderProblem() const { return m_renderProblem; }
     bool trimmed() const { return m_trimmed; }
     bool ready() const { return m_ready; }
+    QString displayUrl() const;
+    QString errorKind() const { return m_errorKind; }
+    QString errorHost() const { return m_errorHost; }
+    QString errorDetail() const { return m_errorDetail; }
+    QString downloadState() const { return m_downloadState; }
+    QString downloadName() const;
+    QString downloadMimeType() const { return m_downloadMime; }
+    double downloadReceived() const { return m_downloadReceived; }
+    double downloadTotal() const { return m_downloadTotal; }
+    double downloadProgress() const;
 
     // What was typed into an address field: a URL, a host or a search.
     Q_INVOKABLE void openAddress(const QString &text);
@@ -86,6 +118,36 @@ public:
     // Suspend the content filter on this view (diagnostics).
     Q_INVOKABLE void setFilterSuspended(bool suspended);
 
+    // Answers to the pop-ups the signals below ask for. Each request stays
+    // open in WebKit until it is answered (or the page goes away).
+    Q_INVOKABLE void chooseOption(int index);
+    Q_INVOKABLE void closeOptionMenu();
+    Q_INVOKABLE void answerScriptDialog(bool accepted, const QString &text = {});
+    Q_INVOKABLE void authenticate(const QString &user, const QString &password);
+    Q_INVOKABLE void cancelAuthentication();
+    Q_INVOKABLE void chooseFiles(const QStringList &paths);
+    // For the file picker's folder pages: whether a file is one the page
+    // asked for, and its MIME type.
+    Q_INVOKABLE bool accepts(const QStringList &accept, const QString &path) const;
+    Q_INVOKABLE QString mimeTypeOf(const QString &path) const;
+    Q_INVOKABLE void cancelFileChooser();
+    Q_INVOKABLE void answerPermission(bool allow);
+    // Certificate error page: open the site anyway (this certificate, this
+    // host, until Omaweb quits), or go back where the page came from.
+    Q_INVOKABLE void continueAnyway();
+    Q_INVOKABLE void leaveErrorPage();
+
+    // Long-press menus.
+    Q_INVOKABLE void copyText(const QString &text);
+    Q_INVOKABLE void copyImage(const QString &uri);
+    Q_INVOKABLE void saveUri(const QString &uri);
+
+    // The download row.
+    Q_INVOKABLE void cancelDownload();
+    Q_INVOKABLE void retryDownload();
+    Q_INVOKABLE void openDownload();
+    Q_INVOKABLE void dismissDownload();
+
 Q_SIGNALS:
     void urlChanged();
     void titleChanged();
@@ -100,6 +162,27 @@ Q_SIGNALS:
     void loadFailed(const QString &uri, const QString &message);
     // The page process ended (trimmed or crashed); restore() reloads.
     void webProcessTerminated();
+    void errorChanged();
+    void downloadChanged();
+
+    // Pop-ups the page asks for. items: [{label, enabled, selected, group}]
+    // (group: a heading, not an option).
+    void optionMenuRequested(const QVariantList &items);
+    void optionMenuClosed();
+    // kind: "alert", "confirm", "prompt" or "leave" (before unload).
+    void scriptDialogRequested(const QString &kind, const QString &host, const QString &message, const QString &defaultText);
+    void scriptDialogClosed();
+    void authenticationRequested(const QString &host, const QString &realm, bool retry);
+    void authenticationClosed();
+    // recent: [{path, name, folder, mimeType}], newest first.
+    void fileChooserRequested(const QStringList &accept, bool multiple, const QVariantList &recent);
+    void fileChooserClosed();
+    // kind: "location", "notifications", "camera", "microphone" or
+    // "camera-microphone".
+    void permissionRequested(const QString &kind, const QString &host);
+    void permissionClosed();
+    void linkMenuRequested(const QString &uri);
+    void imageMenuRequested(const QString &uri, const QString &linkUri);
 
 protected:
     QSGNode *updatePaintNode(QSGNode *node, UpdatePaintNodeData *) override;
@@ -152,6 +235,22 @@ private:
     static gboolean onLoadFailed(WebKitWebView *, WebKitLoadEvent, const char *, GError *, WebView *);
     static WebKitWebView *onCreate(WebKitWebView *, WebKitNavigationAction *, WebView *);
     static void onWebProcessTerminated(WebKitWebView *, WebKitWebProcessTerminationReason, WebView *);
+    static gboolean onLoadFailedWithTlsErrors(WebKitWebView *, const char *, GTlsCertificate *, GTlsCertificateFlags, WebView *);
+    static gboolean onShowOptionMenu(WebKitWebView *, WebKitOptionMenu *, WebKitRectangle *, WebView *);
+    static gboolean onScriptDialog(WebKitWebView *, WebKitScriptDialog *, WebView *);
+    static gboolean onAuthenticate(WebKitWebView *, WebKitAuthenticationRequest *, WebView *);
+    static gboolean onRunFileChooser(WebKitWebView *, WebKitFileChooserRequest *, WebView *);
+    static gboolean onPermissionRequest(WebKitWebView *, WebKitPermissionRequest *, WebView *);
+    static gboolean onQueryPermissionState(WebKitWebView *, WebKitPermissionStateQuery *, WebView *);
+    static gboolean onShowNotification(WebKitWebView *, WebKitNotification *, WebView *);
+    static gboolean onContextMenu(WebKitWebView *, WebKitContextMenu *, WebKitHitTestResult *, WebView *);
+    static void onDownloadStarted(WebKitNetworkSession *, WebKitDownload *, WebView *);
+
+    void setError(const QString &kind, const QString &host = {}, const QString &detail = {});
+    void closePopups();
+    void trackDownload(WebKitDownload *download);
+    void releaseDownload();
+    void longPress();
 
     WebKitWebView *m_webView = nullptr;
     WebKitUserContentManager *m_contentManager = nullptr;
@@ -196,6 +295,38 @@ private:
 
     std::optional<QPointF> m_lastPointer;
     QSet<int> m_touchIds; // touch points WebKit currently knows as down
+
+    // A finger held still: the long-press menu.
+    QTimer m_longPressTimer;
+    int m_longPressId = -1;
+    QPointF m_longPressStart;
+
+    // Error page.
+    QString m_errorKind;
+    QString m_errorHost;
+    QString m_errorDetail;
+    GTlsCertificate *m_certificate = nullptr;
+    QString m_certificateUri;
+
+    // Open pop-up requests (at most one of each).
+    WebKitOptionMenu *m_optionMenu = nullptr;
+    WebKitScriptDialog *m_scriptDialog = nullptr;
+    WebKitAuthenticationRequest *m_authentication = nullptr;
+    WebKitFileChooserRequest *m_fileChooser = nullptr;
+    WebKitPermissionRequest *m_permission = nullptr;
+    QString m_permissionKind;
+    QString m_permissionHost;
+
+    // The download row.
+    WebKitDownload *m_download = nullptr;
+    QString m_downloadState;
+    QString m_downloadUri;
+    QString m_downloadPath;
+    QString m_downloadSuggested;
+    QString m_downloadMime;
+    double m_downloadReceived = 0;
+    double m_downloadTotal = 0;
+    bool m_downloadFailed = false;
 };
 
 } // namespace omaweb

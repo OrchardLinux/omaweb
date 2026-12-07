@@ -1,19 +1,18 @@
-# DRAFT for OrchardLinux/packages (packages/omaweb/arch/PKGBUILD), modelled on
-# packages/omactivity: Omaweb, the touch browser, from its repository. The
-# recipe is that repository's (pkgbuild/PKGBUILD), building the pinned
-# commit's archive instead of a checkout. tools/pkgrepo bump writes _commit,
-# pkgver, pkgrel and the archive's checksum when the repository moves (see
-# ../source.json). COMMIT and SHA256 are placeholders until the repository
-# exists on GitHub.
+# Omaweb, the very light browser for Omarchy A's low-spec devices, from its
+# repository. This file is the recipe of OrchardLinux/packages'
+# packages/omaweb/arch/PKGBUILD; omaweb's CI builds it, from each commit, with
+# that repository's builder. tools/pkgrepo bump writes _commit, pkgver, pkgrel
+# and the archive's checksum when a release moves it (../source.json).
 
 pkgname=omaweb
 _commit=COMMIT
 pkgver=0.1.0
 pkgrel=1
-pkgdesc="Touch browser for Omarchy A on Qt Quick and WPE WebKit"
+pkgdesc="Very light touch browser for Omarchy A's low-spec devices (Qt Quick, WPE WebKit)"
 arch=('aarch64' 'armv7h')
 url='https://github.com/OrchardLinux/omaweb'
 license=('MIT' 'CC-BY-3.0')
+# wpewebkit brings wpe-platform-2.0, EGL (mesa/libglvnd) and GLib.
 depends=('qt6-base' 'qt6-declarative' 'wpewebkit')
 makedepends=('cmake' 'ninja' 'pkgconf')
 source=("omaweb-${_commit}.tar.gz::${url}/archive/${_commit}.tar.gz")

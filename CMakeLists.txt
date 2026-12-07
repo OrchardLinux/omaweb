@@ -21,6 +21,7 @@ add_library(omaweb_core STATIC
     src/core/address.cpp src/core/address.h
     src/core/filtercache.cpp src/core/filtercache.h
     src/core/options.cpp src/core/options.h
+    src/core/pagehelpers.cpp src/core/pagehelpers.h
     src/core/residentpolicy.cpp src/core/residentpolicy.h
     src/core/singleinstance.cpp src/core/singleinstance.h
     src/core/siteprefs.cpp src/core/siteprefs.h
@@ -29,7 +30,7 @@ target_include_directories(omaweb_core PUBLIC src)
 target_link_libraries(omaweb_core PUBLIC Qt6::Core Qt6::Network)
 
 if(OMAWEB_BUILD_APP)
-    find_package(Qt6 6.5 REQUIRED COMPONENTS Gui Quick)
+    find_package(Qt6 6.5 REQUIRED COMPONENTS Gui Quick DBus)
     find_package(PkgConfig REQUIRED)
     # wpe-platform-2.0 is part of the wpewebkit package; egl and gio come
     # with mesa/libglvnd and glib2, which wpewebkit depends on anyway.
@@ -43,19 +44,34 @@ if(OMAWEB_BUILD_APP)
         src/engine/webkitfilterstore.cpp src/engine/webkitfilterstore.h
         src/engine/webview.cpp src/engine/webview.h
         src/engine/wpeplatform.cpp src/engine/wpeplatform.h
+        src/fileicons.cpp src/fileicons.h
+        src/theme.cpp src/theme.h
     )
     qt_add_qml_module(omaweb
         URI Omaweb
         VERSION 1.0
         QML_FILES
+            qml/BrowserBar.qml
             qml/BrowserWindow.qml
-            qml/PlaceholderBar.qml
+            qml/ButtonPair.qml
+            qml/DialogButton.qml
+            qml/DialogField.qml
+            qml/DownloadRow.qml
+            qml/ErrorPage.qml
+            qml/FileIcon.qml
+            qml/FileRow.qml
+            qml/GlyphButton.qml
+            qml/Icon.qml
+            qml/Icons.js
+            qml/MenuRow.qml
+            qml/Popups.qml
+            qml/T.qml
     )
     target_include_directories(omaweb PRIVATE src src/engine)
     target_compile_definitions(omaweb PRIVATE
         OMAWEB_VERSION="${PROJECT_VERSION}"
         OMAWEB_DATADIR="${CMAKE_INSTALL_FULL_DATADIR}/omaweb")
-    target_link_libraries(omaweb PRIVATE omaweb_core Qt6::Gui Qt6::Quick PkgConfig::WPE)
+    target_link_libraries(omaweb PRIVATE omaweb_core Qt6::Gui Qt6::Quick Qt6::DBus PkgConfig::WPE)
 
     install(TARGETS omaweb RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
     install(FILES data/rules.json data/rules.version data/README.md
@@ -66,7 +82,7 @@ endif()
 if(OMAWEB_BUILD_TESTS)
     enable_testing()
     find_package(Qt6 6.5 REQUIRED COMPONENTS Test)
-    foreach(name address siteprefs filtercache options residentpolicy singleinstance rules)
+    foreach(name address pagehelpers siteprefs filtercache options residentpolicy singleinstance rules)
         qt_add_executable(tst_${name} tests/tst_${name}.cpp)
         target_link_libraries(tst_${name} PRIVATE omaweb_core Qt6::Test)
         target_compile_definitions(tst_${name} PRIVATE OMAWEB_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
