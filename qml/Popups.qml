@@ -308,7 +308,7 @@ Item {
 
             // alert / confirm / prompt / leave
             T {
-                visible: popups.kind === "script"
+                visible: popups.kind === "script" && popups.scriptHost !== ""
                 width: parent.width
                 font.pixelSize: 11
                 color: Theme.sec
