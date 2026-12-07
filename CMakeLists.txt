@@ -82,7 +82,7 @@ if(OMAWEB_BUILD_APP)
     install(FILES data/org.orchardlinux.omaweb.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
     # Omarchy's browser icon (Icon=omarchy-browser): every Omarchy icon set
     # draws its own over this one by name; this, upstream's Papercraft
-    # drawing in the default theme's colours, shows where none has.
+    # drawing in the default theme's colours (Tokyo Night), shows where none has.
     install(FILES data/omarchy-browser.svg DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/scalable/apps)
     install(FILES data/OMARCHY-LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/omaweb)
 endif()

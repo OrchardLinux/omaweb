@@ -5,7 +5,7 @@ icon, so every Omarchy icon set shows its own browser drawing for it.
 `omarchy-browser.svg` is the one shown where no set draws one: upstream's
 Papercraft drawing (`icons/papercraft/omarchy-browser.svg.tpl` at
 omacom/omarchy e6aec9716dbb8748e0d4e66ff927cb7b04a2e17a, the commit
-Omarchy A pins) drawn once in the default theme's (Jade Horse's) colours
+Omarchy A pins) drawn once in the default theme's (Tokyo Night's) colours
 with Omarchy A's palette roles (`omarchy-theme-icon-palette`). It is
 Omarchy's work, MIT licensed: copyright David Heinemeier Hansson, see
 `OMARCHY-LICENSE`, installed beside Omaweb's own license.
