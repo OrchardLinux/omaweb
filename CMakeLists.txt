@@ -32,10 +32,11 @@ target_link_libraries(omaweb_core PUBLIC Qt6::Core Qt6::Network)
 if(OMAWEB_BUILD_APP)
     find_package(Qt6 6.5 REQUIRED COMPONENTS Gui Quick DBus)
     find_package(PkgConfig REQUIRED)
-    # wpe-platform-2.0 is part of the wpewebkit package; egl and gio come
-    # with mesa/libglvnd and glib2, which wpewebkit depends on anyway.
+    # wpe-platform-2.0 is part of the wpewebkit package; egl, gio and libpsl
+    # (the public-suffix list) come with mesa/libglvnd, glib2 and libsoup3,
+    # which wpewebkit depends on anyway.
     pkg_check_modules(WPE REQUIRED IMPORTED_TARGET
-        wpe-webkit-2.0>=2.54 wpe-platform-2.0 egl gio-2.0)
+        wpe-webkit-2.0>=2.54 wpe-platform-2.0 egl gio-2.0 libpsl)
 
     qt_add_executable(omaweb
         src/main.cpp

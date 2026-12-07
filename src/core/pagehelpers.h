@@ -44,4 +44,28 @@ QString downloadPath(const QString &dir, const QString &suggestedName);
 // no trailing slash on a bare host. about:blank shows as nothing.
 QString displayAddress(const QString &uri);
 
+// The bar's address in pieces, for the collapse into the strip: what goes
+// (prefix: subdomains; suffix: port, path, query) and what stays (domain:
+// the registrable domain, or the whole host for an IP address, localhost
+// or a non-web address). prefix + domain + suffix is always the display
+// text, so the pieces animate without any text being swapped.
+struct AddressParts
+{
+    QString prefix;
+    QString domain;
+    QString suffix;
+};
+
+// registrableDomain is the host's registrable domain ("example.co.uk"),
+// from the public-suffix list where there is one (fallbackRegistrableDomain
+// otherwise); empty keeps the whole host.
+AddressParts splitDisplayAddress(const QString &display, const QString &registrableDomain);
+
+// Without the public-suffix list: the last two labels, three under a
+// common second level of a two-letter country (co.uk, com.au, ac.jp ...);
+// an IP address or a one-label host as it is.
+QString fallbackRegistrableDomain(const QString &host);
+
+bool isIpAddress(const QString &host);
+
 } // namespace omaweb

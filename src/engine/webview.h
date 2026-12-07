@@ -55,6 +55,12 @@ class WebView : public QQuickItem, public ViewSink
     Q_PROPERTY(bool ready READ ready NOTIFY readyChanged)
     // The address as the bar shows it: no scheme, no "www.".
     Q_PROPERTY(QString displayUrl READ displayUrl NOTIFY urlChanged)
+    // displayUrl in pieces for the collapsing bar: the registrable domain
+    // (public-suffix list) that the strip keeps, and what goes around it.
+    // prefix + domain + suffix == displayUrl.
+    Q_PROPERTY(QString addressPrefix READ addressPrefix NOTIFY urlChanged)
+    Q_PROPERTY(QString addressDomain READ addressDomain NOTIFY urlChanged)
+    Q_PROPERTY(QString addressSuffix READ addressSuffix NOTIFY urlChanged)
 
     // The page could not be shown. errorKind: "" (no error), "offline"
     // (no network), "unreachable" (the site did not answer) or
@@ -92,6 +98,9 @@ public:
     bool trimmed() const { return m_trimmed; }
     bool ready() const { return m_ready; }
     QString displayUrl() const;
+    QString addressPrefix() const;
+    QString addressDomain() const;
+    QString addressSuffix() const;
     QString errorKind() const { return m_errorKind; }
     QString errorHost() const { return m_errorHost; }
     QString errorDetail() const { return m_errorDetail; }
@@ -314,6 +323,7 @@ private:
     QString m_errorKind;
     QString m_errorHost;
     QString m_errorDetail;
+    QString m_failedUri; // the address the error page is about
     GTlsCertificate *m_certificate = nullptr;
     QString m_certificateUri;
 

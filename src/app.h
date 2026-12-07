@@ -24,6 +24,9 @@ class App : public QObject
     QML_SINGLETON
 
     Q_PROPERTY(bool resident READ resident NOTIFY residentChanged)
+    // Tests (CI's pictures): OMAWEB_TEST_COLLAPSE=0..1 holds the phone bar
+    // at that point of its collapse; -1 (unset) leaves it to scrolling.
+    Q_PROPERTY(double testCollapse READ testCollapse CONSTANT)
 
 public:
     App(QQmlEngine *engine, BrowserEngine *browser, QObject *parent = nullptr);
@@ -31,6 +34,12 @@ public:
     static void setInstance(App *app);
 
     bool resident() const { return m_policy.resident(); }
+    static double testCollapse()
+    {
+        bool ok = false;
+        const double value = qEnvironmentVariable("OMAWEB_TEST_COLLAPSE").toDouble(&ok);
+        return ok ? qBound(0.0, value, 1.0) : -1.0;
+    }
 
     // Handles a command line, our own or a forwarded one.
     SingleInstance::Reply handle(const QStringList &arguments);

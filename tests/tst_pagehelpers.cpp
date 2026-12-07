@@ -147,6 +147,62 @@ private Q_SLOTS:
         QFETCH(QString, shown);
         QCOMPARE(displayAddress(uri), shown);
     }
+
+    void addressPieces_data()
+    {
+        QTest::addColumn<QString>("display");
+        QTest::addColumn<QString>("registrable");
+        QTest::addColumn<QString>("prefix");
+        QTest::addColumn<QString>("domain");
+        QTest::addColumn<QString>("suffix");
+        QTest::newRow("subdomain, path") << "news.example.com/field-report/" << "example.com" << "news." << "example.com" << "/field-report/";
+        QTest::newRow("no subdomain") << "example.com" << "example.com" << "" << "example.com" << "";
+        QTest::newRow("two-level suffix") << "a.b.example.co.uk/x?q=1" << "example.co.uk" << "a.b." << "example.co.uk" << "/x?q=1";
+        QTest::newRow("long host") << "very-long-subdomain-name.another-level.example.org/a/b/c"
+                                   << "example.org" << "very-long-subdomain-name.another-level." << "example.org" << "/a/b/c";
+        QTest::newRow("port") << "dev.example.com:8080/" << "example.com" << "dev." << "example.com" << ":8080/";
+        QTest::newRow("ipv4") << "192.168.1.10:8080/admin" << "1.10" << "" << "192.168.1.10" << ":8080/admin";
+        QTest::newRow("ipv6") << "[2001:db8::1]:8443/" << "" << "" << "[2001:db8::1]" << ":8443/";
+        QTest::newRow("localhost") << "localhost:3000/" << "localhost" << "" << "localhost" << ":3000/";
+        QTest::newRow("not the host's end") << "example.com/" << "other.org" << "" << "example.com" << "/";
+        QTest::newRow("label boundary") << "myexample.com" << "example.com" << "" << "myexample.com" << "";
+        QTest::newRow("file") << "file:///tmp/page.html" << "" << "" << "file:///tmp/page.html" << "";
+        QTest::newRow("empty") << "" << "" << "" << "" << "";
+    }
+    void addressPieces()
+    {
+        QFETCH(QString, display);
+        QFETCH(QString, registrable);
+        QFETCH(QString, prefix);
+        QFETCH(QString, domain);
+        QFETCH(QString, suffix);
+        const AddressParts parts = splitDisplayAddress(display, registrable);
+        QCOMPARE(parts.prefix, prefix);
+        QCOMPARE(parts.domain, domain);
+        QCOMPARE(parts.suffix, suffix);
+        QCOMPARE(parts.prefix + parts.domain + parts.suffix, display); // never a different text
+    }
+
+    void fallbackDomains_data()
+    {
+        QTest::addColumn<QString>("host");
+        QTest::addColumn<QString>("domain");
+        QTest::newRow("plain") << "example.com" << "example.com";
+        QTest::newRow("subdomains") << "a.b.example.com" << "example.com";
+        QTest::newRow("co.uk") << "news.bbc.co.uk" << "bbc.co.uk";
+        QTest::newRow("com.au") << "www.abc.com.au" << "abc.com.au";
+        QTest::newRow("not a second level") << "maps.google.de" << "google.de";
+        QTest::newRow("one label") << "localhost" << "localhost";
+        QTest::newRow("ipv4") << "10.0.0.1" << "10.0.0.1";
+        QTest::newRow("ipv6") << "[::1]" << "[::1]";
+        QTest::newRow("empty") << "" << "";
+    }
+    void fallbackDomains()
+    {
+        QFETCH(QString, host);
+        QFETCH(QString, domain);
+        QCOMPARE(fallbackRegistrableDomain(host), domain);
+    }
 };
 
 QTEST_GUILESS_MAIN(PageHelpersTest)

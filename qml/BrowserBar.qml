@@ -189,28 +189,79 @@ Rectangle {
                 }
                 Keys.onEscapePressed: bar.page.forceActiveFocus()
             }
-            // The address while not typing: left at 14 pt in the bar, the
-            // domain alone, centred at 12 pt, in the strip. Long ones end in "…".
-            T {
+            // The address while not typing, in three pieces so that nothing
+            // swaps mid-collapse: what the strip drops (subdomains before the
+            // domain; port, path and query after it) narrows to nothing and
+            // fades by 75 % of the way, while the domain shrinks from 14 to
+            // 12 pt and slides to the centre. Expanding runs the same way back.
+            // A long address gives up its path first, then its subdomains
+            // (from the left); the domain is cut last.
+            Item {
                 id: label
                 readonly property real size: 1 - (2 / 14) * bar.collapse
+                readonly property real going: Math.max(0, 1 - bar.collapse / 0.75)
                 readonly property real centring: bar.addressSlides ? bar.collapse : (bar.collapse > 0 ? 1 : 0)
-                visible: !input.activeFocus && text !== ""
-                text: bar.collapse > 0 && bar.page.siteHost !== "" ? bar.page.siteHost : bar.page.displayUrl
-                width: Math.min(implicitWidth, (field.width - 28) / size)
+                readonly property real room: Math.max(0, (field.width - 28) / size)
+                readonly property real domainFull: Math.min(domainText.implicitWidth, room)
+                readonly property real prefixFull: Math.min(prefixText.implicitWidth, Math.max(0, room - domainFull))
+                readonly property real suffixFull: Math.min(suffixText.implicitWidth, Math.max(0, room - domainFull - prefixFull))
+                readonly property color tint: Qt.rgba(Theme.bright.r + (Theme.fg.r - Theme.bright.r) * bar.collapse,
+                                                      Theme.bright.g + (Theme.fg.g - Theme.bright.g) * bar.collapse,
+                                                      Theme.bright.b + (Theme.fg.b - Theme.bright.b) * bar.collapse, 1)
+                visible: !input.activeFocus && bar.page.displayUrl !== ""
                 height: parent.height
+                width: prefixBox.width + domainFull + suffixBox.width
                 scale: size
                 transformOrigin: Item.Left
                 x: 14 + ((field.width - width * size) / 2 - 14) * centring
-                color: Qt.rgba(Theme.bright.r + (Theme.fg.r - Theme.bright.r) * bar.collapse,
-                               Theme.bright.g + (Theme.fg.g - Theme.bright.g) * bar.collapse,
-                               Theme.bright.b + (Theme.fg.b - Theme.bright.b) * bar.collapse, 1)
+
+                Item {
+                    id: prefixBox
+                    width: label.prefixFull * label.going
+                    height: parent.height
+                    clip: true
+                    T {
+                        id: prefixText
+                        anchors.right: parent.right
+                        width: label.prefixFull
+                        height: parent.height
+                        elide: Text.ElideLeft
+                        // Cut short, it still ends right at the domain.
+                        horizontalAlignment: Text.AlignRight
+                        color: label.tint
+                        opacity: label.going
+                        text: bar.page.addressPrefix
+                    }
+                }
+                T {
+                    id: domainText
+                    x: prefixBox.width
+                    width: label.domainFull
+                    height: parent.height
+                    color: label.tint
+                    text: bar.page.addressDomain
+                }
+                Item {
+                    id: suffixBox
+                    x: prefixBox.width + label.domainFull
+                    width: label.suffixFull * label.going
+                    height: parent.height
+                    clip: true
+                    T {
+                        id: suffixText
+                        width: label.suffixFull
+                        height: parent.height
+                        color: label.tint
+                        opacity: label.going
+                        text: bar.page.addressSuffix
+                    }
+                }
             }
             T {
                 anchors.fill: input
                 text: qsTr("Search or enter address")
                 color: Theme.sec
-                visible: input.text === "" && input.preeditText === "" && (input.activeFocus || label.text === "")
+                visible: input.text === "" && input.preeditText === "" && (input.activeFocus || bar.page.displayUrl === "")
             }
         }
 
