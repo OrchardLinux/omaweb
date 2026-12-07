@@ -118,7 +118,10 @@ int main(int argc, char **argv)
     // Tests (CI's smoke run): OMAWEB_SCREENSHOT=FILE saves the first window
     // OMAWEB_SCREENSHOT_DELAY seconds (default 10) after start, then quits.
     if (const QString shot = qEnvironmentVariable("OMAWEB_SCREENSHOT"); !shot.isEmpty()) {
-        // ... and says whether its desktop entry's icon is found.
+        // ... and says whether its desktop entry's icon is found (in
+        // hicolor where no icon theme is set, as headless).
+        if (QIcon::themeName().isEmpty())
+            QIcon::setThemeName(QStringLiteral("hicolor"));
         fprintf(stderr, "omaweb test: icon %s\n",
             QIcon::fromTheme(QStringLiteral("org.orchardlinux.omaweb")).isNull() ? "missing" : "found");
         const int delay = qEnvironmentVariableIsSet("OMAWEB_SCREENSHOT_DELAY") ? qEnvironmentVariableIntValue("OMAWEB_SCREENSHOT_DELAY") : 10;
