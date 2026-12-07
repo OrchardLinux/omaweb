@@ -64,6 +64,7 @@ RenderMode displayMode(WPEDisplay *display);
 bool displayHasDrmDevice(WPEDisplay *display);
 QString displayDrmProblem(WPEDisplay *display);
 
+bool viewIsOpaque(WPEView *view);
 void setViewSink(WPEView *view, ViewSink *sink);
 
 // The toplevel side: size in logical pixels, scale = device pixel ratio.

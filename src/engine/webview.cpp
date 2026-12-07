@@ -25,7 +25,7 @@
 #include <QOpenGLFunctions>
 #include <QPainter>
 #include <QQuickWindow>
-#include <QRunnable>
+#include <memory>
 #include <QSGRenderNode>
 #include <QSGRendererInterface>
 #include <QSGSimpleTextureNode>
@@ -203,24 +203,125 @@ Qt::InputMethodHints inputHints(WPEInputMethodContext *context)
     return hints;
 }
 
-// Deletes render-thread GL objects on the render thread.
-class TextureCleanup : public QRunnable
+// Owned by the scene graph, including on context loss and when a hidden
+// window releases its renderer. The cache never holds a WPE buffer alive.
+struct FrameTexture {
+    unsigned id = 0;
+    std::unique_ptr<QSGTexture> texture;
+    std::weak_ptr<char> bufferLifetime;
+
+    ~FrameTexture()
+    {
+        texture.reset();
+        if (id) {
+            if (auto *context = QOpenGLContext::currentContext())
+                context->functions()->glDeleteTextures(1, &id);
+        }
+    }
+};
+
+std::weak_ptr<char> bufferLifetime(WPEBuffer *buffer)
+{
+    static const GQuark key = g_quark_from_static_string("omaweb-texture-lifetime");
+    using Token = std::shared_ptr<char>;
+    auto *token = static_cast<Token *>(g_object_get_qdata(G_OBJECT(buffer), key));
+    if (!token) {
+        token = new Token(std::make_shared<char>());
+        g_object_set_qdata_full(G_OBJECT(buffer), key, token, [](gpointer p) { delete static_cast<Token *>(p); });
+    }
+    return *token;
+}
+
+class FrameNode : public QSGSimpleTextureNode
 {
 public:
-    TextureCleanup(QSGTexture *texture, unsigned textureId)
-        : m_texture(texture), m_textureId(textureId) { }
-    void run() override
+    FrameNode() { setFiltering(QSGTexture::Linear); }
+
+    bool bindBuffer(WPEBuffer *buffer, WPEBuffer *committed, QQuickWindow *window,
+                    const QSize &size, bool opaque, bool cache, QString *problem)
     {
-        delete m_texture;
-        if (m_textureId) {
-            if (auto *context = QOpenGLContext::currentContext())
-                context->functions()->glDeleteTextures(1, &m_textureId);
+        auto frame = cache ? m_buffers.value(buffer) : m_single;
+        if (cache && frame && !frame->bufferLifetime.expired()
+            && frame->texture->textureSize() == size && frame->texture->hasAlphaChannel() == !opaque) {
+            show(frame);
+            return true;
         }
+
+        GError *error = nullptr;
+        void *image = wpe_buffer_import_to_egl_image(buffer, &error);
+        auto *context = QOpenGLContext::currentContext();
+        if (!image || !context || !imageTargetTexture2DOES()) {
+            *problem = QString::fromUtf8(error ? error->message : "cannot bind EGL images (GL_OES_EGL_image)");
+            g_clear_error(&error);
+            return false;
+        }
+        if (!frame || cache)
+            frame = std::make_shared<FrameTexture>();
+        auto *gl = context->functions();
+        if (!frame->id) {
+            gl->glGenTextures(1, &frame->id);
+            gl->glBindTexture(GL_TEXTURE_2D, frame->id);
+            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+            gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+        } else
+            gl->glBindTexture(GL_TEXTURE_2D, frame->id);
+        imageTargetTexture2DOES()(GL_TEXTURE_2D, image);
+        gl->glBindTexture(GL_TEXTURE_2D, 0);
+        if (!frame->texture || frame->texture->textureSize() != size || frame->texture->hasAlphaChannel() == opaque) {
+            auto *wrapper = QNativeInterface::QSGOpenGLTexture::fromNative(frame->id, window, size,
+                opaque ? QQuickWindow::CreateTextureOptions() : QQuickWindow::TextureHasAlphaChannel);
+            if (!wrapper) {
+                *problem = QStringLiteral("cannot wrap the EGL image texture");
+                return false;
+            }
+            setTexture(wrapper);
+            frame->texture.reset(wrapper);
+        }
+        if (cache) {
+            frame->bufferLifetime = bufferLifetime(buffer);
+            if (m_buffers.size() >= 8 && !m_buffers.contains(buffer)) {
+                auto it = m_buffers.begin();
+                while (it.key() == committed || it.value() == m_active)
+                    ++it;
+                m_buffers.erase(it);
+            }
+            m_buffers.insert(buffer, frame);
+        } else {
+            m_single = frame;
+            markDirty(DirtyMaterial);
+        }
+        show(frame);
+        return true;
+    }
+
+    void collectExpired()
+    {
+        // A finalizer on any thread can expire the token, including before
+        // a new buffer is allocated at the same address.
+        m_buffers.removeIf([](auto entry) { return entry.value()->bufferLifetime.expired(); });
+    }
+
+    void upload(QQuickWindow *window, const QImage &image)
+    {
+        auto frame = std::make_shared<FrameTexture>();
+        frame->texture.reset(window->createTextureFromImage(image));
+        if (frame->texture)
+            show(frame);
     }
 
 private:
-    QSGTexture *m_texture;
-    GLuint m_textureId;
+    void show(const std::shared_ptr<FrameTexture> &frame)
+    {
+        if (texture() != frame->texture.get())
+            setTexture(frame->texture.get());
+        m_active = frame;
+    }
+
+    QHash<WPEBuffer *, std::shared_ptr<FrameTexture>> m_buffers;
+    std::shared_ptr<FrameTexture> m_single;
+    std::shared_ptr<FrameTexture> m_active;
 };
 
 } // namespace
@@ -286,8 +387,6 @@ WebView::WebView(QQuickItem *parent)
 WebView::~WebView()
 {
     destroyWebView();
-    if (m_window && (m_texture || m_textureId))
-        m_window->scheduleRenderJob(new TextureCleanup(m_texture, m_textureId), QQuickWindow::NoStage);
 }
 
 // --- properties -------------------------------------------------------------
@@ -790,20 +889,22 @@ bool WebView::renderBuffer(WPEBuffer *buffer, const WPERectangle *damage, guint 
     }
     m_pending = WPE_BUFFER(g_object_ref(buffer));
 
-    const int bufferWidth = wpe_buffer_get_width(buffer);
-    const double scale = width() > 0 ? bufferWidth / width() : 1.0;
-    QRegion frameDamage;
-    for (guint i = 0; i < nDamage; ++i) {
-        const QRectF rect(damage[i].x / scale, damage[i].y / scale, damage[i].width / scale, damage[i].height / scale);
-        frameDamage += rect.toAlignedRect();
+    if (BrowserEngine::instance()->mode() == RenderMode::Software) {
+        const int bufferWidth = wpe_buffer_get_width(buffer);
+        const double scale = width() > 0 ? bufferWidth / width() : 1.0;
+        QRegion frameDamage;
+        for (guint i = 0; i < nDamage; ++i) {
+            const QRectF rect(damage[i].x / scale, damage[i].y / scale, damage[i].width / scale, damage[i].height / scale);
+            frameDamage += rect.toAlignedRect();
+        }
+        // An empty region means "everything", for either frame.
+        if (!replacing)
+            m_pendingDamage = frameDamage;
+        else if (!m_pendingDamage.isEmpty() && !frameDamage.isEmpty())
+            m_pendingDamage += frameDamage;
+        else
+            m_pendingDamage = QRegion();
     }
-    // An empty region means "everything", for either frame.
-    if (!replacing)
-        m_pendingDamage = frameDamage;
-    else if (!m_pendingDamage.isEmpty() && !frameDamage.isEmpty())
-        m_pendingDamage += frameDamage;
-    else
-        m_pendingDamage = QRegion();
 
     if (!m_mapped) {
         // Not on screen: take it as shown right away; the next paint binds
@@ -884,7 +985,7 @@ QSGNode *WebView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
     // not cover enough either.
     WPEBuffer *source = fresh;
     bool repaintAll = m_unseenFrames;
-    if (!source && (shown != m_boundBuffer || m_unseenFrames))
+    if (!source && (!oldNode || shown != m_boundBuffer || m_unseenFrames))
         source = shown;
     m_unseenFrames = false;
 
@@ -894,69 +995,33 @@ QSGNode *WebView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
     const QSize bufferSize(wpe_buffer_get_width(shown), wpe_buffer_get_height(shown));
 
     if (engine->mode() == RenderMode::OpenGL) {
-        auto *node = static_cast<QSGSimpleTextureNode *>(oldNode);
-        if (!node) {
-            node = new QSGSimpleTextureNode;
-            node->setOwnsTexture(false);
-            node->setFiltering(QSGTexture::Linear);
-        }
-        if (source && WPE_IS_BUFFER_DMA_BUF(source)) {
-            // Zero copy: the DMA-BUF becomes an EGLImage (cached on the
-            // buffer by WPE) bound to our texture.
-            GError *error = nullptr;
-            void *image = wpe_buffer_import_to_egl_image(source, &error);
-            QOpenGLContext *context = QOpenGLContext::currentContext();
-            if (image && context && imageTargetTexture2DOES()) {
-                QOpenGLFunctions *gl = context->functions();
-                const bool newTexture = !m_textureId;
-                if (newTexture) {
-                    gl->glGenTextures(1, &m_textureId);
-                    gl->glBindTexture(GL_TEXTURE_2D, m_textureId);
-                    gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-                    gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-                    gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
-                    gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
-                }
-                gl->glBindTexture(GL_TEXTURE_2D, m_textureId);
-                imageTargetTexture2DOES()(GL_TEXTURE_2D, image);
-                gl->glBindTexture(GL_TEXTURE_2D, 0);
-                const quint32 format = wpe_buffer_dma_buf_get_format(WPE_BUFFER_DMA_BUF(source));
-                const bool opaque = format == formatXRGB8888 || format == formatXBGR8888;
-                if (!m_texture || !m_textureNative || m_textureSize != bufferSize || m_textureOpaque != opaque) {
-                    delete m_texture;
-                    m_texture = QNativeInterface::QSGOpenGLTexture::fromNative(m_textureId, m_window, bufferSize,
-                        opaque ? QQuickWindow::CreateTextureOptions() : QQuickWindow::TextureHasAlphaChannel);
-                    m_textureSize = bufferSize;
-                    m_textureNative = true;
-                    m_textureOpaque = opaque;
-                }
-                path = QStringLiteral("gpu-dmabuf");
-            } else {
-                problem = QString::fromUtf8(error ? error->message : "cannot bind EGL images (GL_OES_EGL_image)");
-                path = QStringLiteral("none");
-            }
-            g_clear_error(&error);
-        } else if (source && WPE_IS_BUFFER_SHM(source)) {
+        auto *node = oldNode ? static_cast<FrameNode *>(oldNode) : new FrameNode;
+        node->collectExpired();
+        if (source && WPE_IS_BUFFER_DMA_BUF(shown)) {
+            const quint32 format = wpe_buffer_dma_buf_get_format(WPE_BUFFER_DMA_BUF(shown));
+            const bool opaque = format == formatXRGB8888 || format == formatXBGR8888
+                || (m_allowOpaque && viewIsOpaque(wpeView()));
+            path = node->bindBuffer(shown, m_committed, m_window, bufferSize, opaque, m_cacheTextures, &problem)
+                ? QStringLiteral("gpu-dmabuf") : QStringLiteral("none");
+        } else if (source && WPE_IS_BUFFER_SHM(shown)) {
             // Mixed: WebKit drew into shared memory, Qt draws with the GPU.
             // The pixels must be uploaded into a texture every frame.
-            GBytes *bytes = wpe_buffer_shm_get_data(WPE_BUFFER_SHM(source));
+            GBytes *bytes = wpe_buffer_shm_get_data(WPE_BUFFER_SHM(shown));
             gsize size = 0;
             const auto *data = static_cast<const uchar *>(g_bytes_get_data(bytes, &size));
-            const QImage image(data, bufferSize.width(), bufferSize.height(), int(wpe_buffer_shm_get_stride(WPE_BUFFER_SHM(source))),
+            const QImage image(data, bufferSize.width(), bufferSize.height(), int(wpe_buffer_shm_get_stride(WPE_BUFFER_SHM(shown))),
                                QImage::Format_ARGB32_Premultiplied);
-            delete m_texture;
-            m_texture = m_window->createTextureFromImage(image);
-            m_textureSize = bufferSize;
-            m_textureNative = false;
+            node->upload(m_window, image);
             path = QStringLiteral("mixed-shm-on-gpu");
             problem = displayDrmProblem(engine->display());
             if (problem.isEmpty())
                 problem = QStringLiteral("WebKit sent shared memory although a DRM device was given");
         }
-        if (m_texture) {
-            node->setTexture(m_texture);
+        if (node->texture())
             node->setRect(boundingRect());
-            node->markDirty(QSGNode::DirtyMaterial);
+        else {
+            delete node;
+            node = nullptr;
         }
         result = node;
     } else {
@@ -1016,19 +1081,12 @@ QSGNode *WebView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
         m_boundBuffer = source; // identity only: m_committed/m_inFlight hold the reference
     if (fresh)
         m_ackQueued.storeRelease(1);
-    if (!path.isEmpty()) {
+    if (!path.isEmpty() && (path != m_lastReportedPath || problem != m_lastReportedProblem)) {
+        m_lastReportedPath = path;
+        m_lastReportedProblem = problem;
         QMetaObject::invokeMethod(this, [this, path, problem] { setRenderPath(path, problem); }, Qt::QueuedConnection);
     }
     return result;
-}
-
-void WebView::releaseResources()
-{
-    if (m_window && (m_texture || m_textureId))
-        m_window->scheduleRenderJob(new TextureCleanup(m_texture, m_textureId), QQuickWindow::NoStage);
-    m_texture = nullptr;
-    m_textureId = 0;
-    m_boundBuffer = nullptr;
 }
 
 // --- input ------------------------------------------------------------------
