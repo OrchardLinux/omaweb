@@ -9,6 +9,10 @@ Item {
     id: cell
 
     property bool shown: false
+    // How much of it the collapsing phone bar leaves (1 full, 0 gone).
+    property real factor: 1
+    property real openness: shown ? 1 : 0
+    Behavior on openness { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
     // The gap sits on the side toward the field.
     property bool fieldOnRight: true
     property alias icon: button.icon
@@ -16,18 +20,16 @@ Item {
     property string buttonName
     signal clicked()
 
-    width: shown ? 44 : 0
+    width: 44 * openness * factor
     height: 46
     clip: true
-    visible: width > 0
-    Behavior on width { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
+    visible: width > 0.5
 
     GlyphButton {
         id: button
         x: cell.fieldOnRight ? 0 : 4
         Accessible.name: cell.buttonName
-        opacity: cell.shown ? 1 : 0
-        Behavior on opacity { NumberAnimation { duration: 130 } }
+        opacity: cell.openness * cell.factor
         onClicked: cell.clicked()
     }
 }

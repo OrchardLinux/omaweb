@@ -65,7 +65,7 @@ Window {
         anchors.bottom: parent.bottom
         // On phones the bar floats; the page always keeps the strip's height
         // free at the bottom (or the whole bar before there is a page).
-        anchors.bottomMargin: window.phone ? (bar.started ? strip.height : bar.height) : 0
+        anchors.bottomMargin: window.phone ? (bar.started ? bar.stripHeight : bar.height) : 0
         focus: true
         // Before the first page: the plain window.
         opacity: url === "" || url === "about:blank" ? 0 : 1
@@ -86,28 +86,11 @@ Window {
         page: webPage
         atBottom: window.phone
         bottomInset: window.homeInset
-        transform: Translate {
-            y: window.showStrip ? bar.height : 0
-            Behavior on y { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
-        }
-        opacity: window.showStrip ? 0 : 1
-        Behavior on opacity { NumberAnimation { duration: 150 } }
-        enabled: !window.showStrip
+        collapse: window.showStrip ? 1 : 0
+        Behavior on collapse { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
+        onExpandRequested: window.collapsed = false
     }
 
-    CollapsedStrip {
-        id: strip
-        visible: window.phone && opacity > 0
-        anchors.left: parent.left
-        anchors.right: parent.right
-        anchors.bottom: parent.bottom
-        page: webPage
-        bottomInset: Math.max(0, window.homeInset - 8)
-        opacity: window.showStrip ? 1 : 0
-        Behavior on opacity { NumberAnimation { duration: 150 } }
-        enabled: window.showStrip
-        onTapped: window.collapsed = false
-    }
 
     DownloadRow {
         page: webPage
@@ -115,8 +98,7 @@ Window {
         width: window.phone ? parent.width : 380
         x: window.phone ? 0 : parent.width - width - 12
         // Above whichever of bar or strip is out.
-        y: window.phone ? parent.height - (window.showStrip ? strip.height : bar.height) - height : bar.height + 12
-        Behavior on y { enabled: window.phone; NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
+        y: window.phone ? parent.height - bar.height + bar.shift - height : bar.height + 12
     }
 
     Popups {

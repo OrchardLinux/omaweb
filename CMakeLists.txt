@@ -55,7 +55,6 @@ if(OMAWEB_BUILD_APP)
             qml/BrowserBar.qml
             qml/BrowserWindow.qml
             qml/ButtonPair.qml
-            qml/CollapsedStrip.qml
             qml/DialogButton.qml
             qml/DialogField.qml
             qml/DownloadRow.qml

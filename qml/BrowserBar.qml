@@ -22,6 +22,26 @@ Rectangle {
     readonly property bool started: page.url !== "" && page.url !== "about:blank"
     readonly property bool controls: started && !editing
 
+    // Phones: 0 is the full bar, 1 the collapsed strip (expose.pen, "Omaweb
+    // collapsing bar"); the window animates it. The bar keeps its size and
+    // moves down by shift (a transform), so the page never relayouts; inside
+    // it the buttons narrow and fade by 75 %, the field's box dissolves
+    // after half way and the address shrinks from 14 to 12 pt and centres.
+    property real collapse: 0
+    // The strip: as tall as the shell's status bar, plus the home-indicator
+    // room the full bar has. This is also the page's reserved bottom space.
+    property real stripContent: 24
+    readonly property real stripHeight: stripContent + Math.max(0, bottomInset - 8)
+    // The address slides to the centre over the collapse (false: it moves
+    // there at once).
+    property bool addressSlides: true
+    readonly property real shift: (implicitHeight - stripHeight) * collapse
+    readonly property real buttonsLeft: Math.max(0, 1 - collapse / 0.75)
+    readonly property real boxLeft: Math.max(0, Math.min(1, 2 - 2 * collapse))
+    signal expandRequested()
+
+    transform: Translate { y: bar.shift }
+
     function focusAddress() {
         input.forceActiveFocus()
         input.selectAll()
@@ -79,12 +99,14 @@ Rectangle {
     Item {
         id: row
         x: bar.atBottom ? 8 : 12
-        y: 8
+        // Collapsing, the row's middle moves to the strip's middle.
+        y: 8 - (8 + 23 - bar.stripContent / 2) * bar.collapse
         width: parent.width - 2 * x
         height: 46
 
         BarCell {
             id: back
+            factor: bar.buttonsLeft
             icon: "arrow-left"
             shown: bar.controls && bar.page.canGoBack
             buttonName: qsTr("Back")
@@ -92,6 +114,7 @@ Rectangle {
         }
         BarCell {
             id: forward
+            factor: bar.buttonsLeft
             x: back.width
             icon: "arrow-right"
             shown: bar.controls && bar.page.canGoForward
@@ -99,16 +122,23 @@ Rectangle {
             onClicked: bar.page.goForward()
         }
 
-        Rectangle {
+        Item {
             id: field
             x: back.width + forward.width
             height: 46
             width: row.width - back.width - forward.width - js.width - reload.width
-            color: Theme.field
-            border.width: 1
-            border.color: bar.editing ? Theme.accent : Theme.line
 
             readonly property bool searchLook: bar.editing || !bar.started
+            readonly property color color: Theme.field
+
+            Rectangle {
+                anchors.fill: parent
+                opacity: bar.boxLeft
+                visible: opacity > 0
+                color: Theme.field
+                border.width: 1
+                border.color: bar.editing ? Theme.accent : Theme.line
+            }
 
             Icon {
                 id: searchGlyph
@@ -127,7 +157,9 @@ Rectangle {
                 width: parent.width - x - 14
                 height: parent.height
                 verticalAlignment: TextInput.AlignVCenter
-                color: Theme.bright
+                // Drawn only while typing; otherwise the label below shows
+                // the address.
+                color: activeFocus ? Theme.bright : "transparent"
                 selectionColor: Theme.accent
                 selectedTextColor: Theme.accentFg
                 font.family: Theme.font
@@ -157,23 +189,34 @@ Rectangle {
                 }
                 Keys.onEscapePressed: bar.page.forceActiveFocus()
             }
-            // Long addresses end in "…" while not typing.
+            // The address while not typing: left at 14 pt in the bar, the
+            // domain alone, centred at 12 pt, in the strip. Long ones end in "…".
             T {
-                anchors.fill: input
-                text: input.text
-                visible: !input.activeFocus && input.text !== "" && input.contentWidth > input.width
-                Rectangle { anchors.fill: parent; color: field.color; z: -1 }
+                id: label
+                readonly property real size: 1 - (2 / 14) * bar.collapse
+                readonly property real centring: bar.addressSlides ? bar.collapse : (bar.collapse > 0 ? 1 : 0)
+                visible: !input.activeFocus && text !== ""
+                text: bar.collapse > 0 && bar.page.siteHost !== "" ? bar.page.siteHost : bar.page.displayUrl
+                width: Math.min(implicitWidth, (field.width - 28) / size)
+                height: parent.height
+                scale: size
+                transformOrigin: Item.Left
+                x: 14 + ((field.width - width * size) / 2 - 14) * centring
+                color: Qt.rgba(Theme.bright.r + (Theme.fg.r - Theme.bright.r) * bar.collapse,
+                               Theme.bright.g + (Theme.fg.g - Theme.bright.g) * bar.collapse,
+                               Theme.bright.b + (Theme.fg.b - Theme.bright.b) * bar.collapse, 1)
             }
             T {
                 anchors.fill: input
                 text: qsTr("Search or enter address")
                 color: Theme.sec
-                visible: input.text === "" && input.preeditText === ""
+                visible: input.text === "" && input.preeditText === "" && (input.activeFocus || label.text === "")
             }
         }
 
         BarCell {
             id: js
+            factor: bar.buttonsLeft
             x: field.x + field.width
             fieldOnRight: false
             icon: "code"
@@ -187,6 +230,7 @@ Rectangle {
         }
         BarCell {
             id: reload
+            factor: bar.buttonsLeft
             x: js.x + js.width
             fieldOnRight: false
             icon: bar.stopShown ? "x" : "rotate-cw"
@@ -203,5 +247,17 @@ Rectangle {
         width: parent.width * Math.max(0.05, bar.page.progress)
         color: Theme.accent
         visible: bar.page.loading && !bar.editing
+    }
+
+    // Collapsed, the whole strip is one target: a tap brings the bar back.
+    MouseArea {
+        anchors.left: parent.left
+        anchors.right: parent.right
+        height: bar.stripHeight
+        enabled: bar.collapse > 0.99
+        visible: enabled
+        Accessible.role: Accessible.Button
+        Accessible.name: qsTr("Show the address bar")
+        onClicked: bar.expandRequested()
     }
 }
