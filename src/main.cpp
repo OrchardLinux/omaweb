@@ -11,6 +11,7 @@
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QIcon>
+#include <QStandardPaths>
 #include <QQmlApplicationEngine>
 #include <QQuickWindow>
 #include <QTimer>
@@ -122,7 +123,14 @@ int main(int argc, char **argv)
         // hicolor where no icon theme is set, as headless).
         fprintf(stderr, "omaweb test: icon theme '%s', paths %s\n", qPrintable(QIcon::themeName()),
             qPrintable(QIcon::themeSearchPaths().join(QLatin1Char(':'))));
-        if (QIcon::themeName().isEmpty() || !QIcon::hasThemeIcon(QStringLiteral("org.orchardlinux.omaweb")))
+        // Headless there is no desktop platform theme to name the XDG icon
+        // directories; add them as it does.
+        QStringList paths = QIcon::themeSearchPaths();
+        for (const QString &dir : QStandardPaths::standardLocations(QStandardPaths::GenericDataLocation))
+            if (!paths.contains(dir + QLatin1String("/icons")))
+                paths.append(dir + QLatin1String("/icons"));
+        QIcon::setThemeSearchPaths(paths);
+        if (QIcon::themeName().isEmpty())
             QIcon::setThemeName(QStringLiteral("hicolor"));
         fprintf(stderr, "omaweb test: icon %s\n",
             QIcon::fromTheme(QStringLiteral("org.orchardlinux.omaweb")).isNull() ? "missing" : "found");
