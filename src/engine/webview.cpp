@@ -35,6 +35,7 @@
 #include <QTouchEvent>
 #include <QtMath>
 
+#include <algorithm>
 #include <utility>
 
 namespace omaweb {
@@ -327,6 +328,11 @@ private:
 
 } // namespace
 
+// Tiles borrow this image until the next sync or scene graph teardown.
+struct FrameTiles : QSGNode {
+    QImage image;
+};
+
 // One horizontal band of a shared-memory frame, painted with QPainter by
 // Qt's software renderer straight from WebKit's shared memory.
 class BufferTileNode : public QSGRenderNode
@@ -517,8 +523,9 @@ void WebView::trimWebProcess()
         return;
     m_trimmedUri = url();
     webkit_web_view_stop_loading(m_webView);
-    webkit_web_view_terminate_web_process(m_webView);
     m_trimmed = true;
+    webkit_web_view_terminate_web_process(m_webView);
+    releaseFrameBuffers();
     Q_EMIT trimmedChanged();
 }
 
@@ -750,7 +757,8 @@ void WebView::createWebView()
 #ifdef OMAWEB_DEVELOPER_BUILD
     applyDeveloperSwitches(settings);
 #endif
-    m_pageCacheDefault = !BrowserEngine::lowMemoryDevice();
+    const auto pageCache = OMAWEB_DEV_SWITCH("OMAWEB_PAGE_CACHE");
+    m_pageCacheDefault = pageCache == "1" || (pageCache != "0" && !BrowserEngine::lowMemoryDevice());
 
     m_contentManager = webkit_user_content_manager_new();
     WebKitWebsitePolicies *policies = webkit_website_policies_new_with_policies("autoplay", autoplay ? WEBKIT_AUTOPLAY_ALLOW : WEBKIT_AUTOPLAY_DENY, nullptr);
@@ -916,6 +924,7 @@ void WebView::onWebProcessTerminated(WebKitWebView *, WebKitWebProcessTerminatio
         self->m_trimmedUri = self->url();
         Q_EMIT self->trimmedChanged();
     }
+    self->releaseFrameBuffers();
     Q_EMIT self->readyChanged();
     Q_EMIT self->webProcessTerminated();
 }
@@ -924,7 +933,7 @@ void WebView::applyPageCache()
 {
     // A back/forward-cache restore skips the response policy, so a page
     // could come back with the wrong JavaScript setting: no page cache while
-    // any site has JavaScript off, nor on 1 GiB devices.
+    // any site has JavaScript off, nor by default on devices with at most 2 GiB.
     auto *engine = BrowserEngine::instance();
     if (auto *s = settings())
         webkit_settings_set_enable_page_cache(s, m_pageCacheDefault && engine && !engine->javascript().anyDisabled());
@@ -1001,6 +1010,11 @@ bool WebView::renderBuffer(WPEBuffer *buffer, const WPERectangle *damage, guint 
     if (!m_window)
         return false;
     WPEView *view = wpeView();
+    if (m_trimmed) {
+        wpe_view_buffer_rendered(view, buffer);
+        wpe_view_buffer_released(view, buffer);
+        return true;
+    }
     // WebKit sends the next frame only after buffer-rendered, so at most
     // one frame waits; should a newer one come anyway, the older is dropped.
     // A dropped frame's damage stays: the newer frame is drawn over what
@@ -1043,6 +1057,35 @@ bool WebView::renderBuffer(WPEBuffer *buffer, const WPERectangle *damage, guint 
     return true;
 }
 
+void WebView::releaseFrameBuffers()
+{
+    // Detach every slot before notifying WPE. Each slot owns a reference,
+    // but the same buffer needs only one release notification.
+    WPEBuffer *buffers[] = {std::exchange(m_pending, nullptr), std::exchange(m_inFlight, nullptr),
+                            std::exchange(m_committed, nullptr)};
+    m_ackQueued.storeRelease(0);
+    m_pendingDamage = {};
+    m_discardFrameNode = true;
+    update();
+    auto *view = wpeView();
+    for (int i = 0; i < 3; ++i) {
+        if (!buffers[i])
+            continue;
+        if (view && std::find(buffers, buffers + i, buffers[i]) == buffers + i)
+            wpe_view_buffer_released(view, buffers[i]);
+        g_object_unref(buffers[i]);
+    }
+    if (m_window && !m_window->isVisible()) {
+        const bool persistentScene = m_window->isPersistentSceneGraph();
+        const bool persistentGraphics = m_window->isPersistentGraphics();
+        m_window->setPersistentSceneGraph(false);
+        m_window->setPersistentGraphics(false);
+        m_window->releaseResources();
+        m_window->setPersistentGraphics(persistentGraphics);
+        m_window->setPersistentSceneGraph(persistentScene);
+    }
+}
+
 void WebView::frameShown()
 {
     if (!m_inFlight)
@@ -1083,6 +1126,10 @@ QSGNode *WebView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
     }
 
     // Runs on the render thread while the GUI thread waits.
+    if (std::exchange(m_discardFrameNode, false)) {
+        delete oldNode;
+        oldNode = nullptr;
+    }
     WPEBuffer *fresh = m_pending;
     const QRegion damage = m_pendingDamage;
     if (fresh) {
@@ -1148,13 +1195,14 @@ QSGNode *WebView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
         }
         result = node;
     } else {
+        auto *root = oldNode ? static_cast<FrameTiles *>(oldNode) : new FrameTiles;
         if (source && WPE_IS_BUFFER_SHM(source)) {
             // Zero copy: QImage points into WebKit's shared memory.
             GBytes *bytes = wpe_buffer_shm_get_data(WPE_BUFFER_SHM(source));
             gsize size = 0;
             const auto *data = static_cast<const uchar *>(g_bytes_get_data(bytes, &size));
-            m_frameImage = QImage(data, bufferSize.width(), bufferSize.height(), int(wpe_buffer_shm_get_stride(WPE_BUFFER_SHM(source))),
-                                  QImage::Format_ARGB32_Premultiplied);
+            root->image = QImage(data, bufferSize.width(), bufferSize.height(), int(wpe_buffer_shm_get_stride(WPE_BUFFER_SHM(source))),
+                                  QImage::Format_ARGB32_Premultiplied, g_object_unref, g_object_ref(source));
             path = QStringLiteral("software-shm");
         } else if (source) {
             // Mixed: a GPU buffer read back for the software renderer.
@@ -1163,8 +1211,8 @@ QSGNode *WebView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
             if (pixels) {
                 gsize size = 0;
                 const auto *data = static_cast<const uchar *>(g_bytes_get_data(pixels, &size));
-                m_frameImage = QImage(data, bufferSize.width(), bufferSize.height(), bufferSize.width() * 4,
-                                      QImage::Format_ARGB32_Premultiplied);
+                root->image = QImage(data, bufferSize.width(), bufferSize.height(), bufferSize.width() * 4,
+                                      QImage::Format_ARGB32_Premultiplied, g_object_unref, g_object_ref(shown));
                 path = QStringLiteral("mixed-dmabuf-on-software");
                 problem = QStringLiteral("WebKit sent a GPU buffer to the software renderer");
             } else {
@@ -1174,7 +1222,6 @@ QSGNode *WebView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
             g_clear_error(&error);
         }
 
-        QSGNode *root = oldNode ? oldNode : new QSGNode;
         const QRectF bounds = boundingRect();
         const int tiles = qMax(1, qCeil(bounds.height() / tileHeight));
         while (root->childCount() < tiles)
@@ -1184,8 +1231,8 @@ QSGNode *WebView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
             root->removeChildNode(last);
             delete last;
         }
-        const double sx = bounds.width() > 0 ? m_frameImage.width() / bounds.width() : 1.0;
-        const double sy = bounds.height() > 0 ? m_frameImage.height() / bounds.height() : 1.0;
+        const double sx = bounds.width() > 0 ? root->image.width() / bounds.width() : 1.0;
+        const double sy = bounds.height() > 0 ? root->image.height() / bounds.height() : 1.0;
         int index = 0;
         for (QSGNode *child = root->firstChild(); child; child = child->nextSibling(), ++index) {
             auto *tile = static_cast<BufferTileNode *>(child);
@@ -1193,7 +1240,7 @@ QSGNode *WebView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
             const QRectF target(0, top, bounds.width(), qMin<double>(tileHeight, bounds.height() - top));
             const QRectF sourceRect(0, top * sy, target.width() * sx, target.height() * sy);
             const bool moved = tile->target() != target;
-            tile->set(m_window, &m_frameImage, target, sourceRect);
+            tile->set(m_window, &root->image, target, sourceRect);
             if (moved || (source && (repaintAll || damage.isEmpty() || damage.intersects(target.toAlignedRect()))))
                 tile->markDirty(QSGNode::DirtyMaterial);
         }
