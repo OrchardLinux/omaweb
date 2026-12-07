@@ -14,11 +14,16 @@ Rectangle {
 
     required property WebView page
     property bool atBottom: true
-    // Extra room under the controls (a phone's rounded corners and home
-    // indicator), none while the keyboard is up.
-    property real bottomInset: 0
+    // A phone's room for its rounded corners and home indicator (from the
+    // screen alone). Under the full bar except while typing, when the bar
+    // sits on the keyboard; under the strip always.
+    property real homeInset: 0
 
-    readonly property bool editing: input.activeFocus
+    // Typing: the field has the focus. Its focus, not its activeFocus: that
+    // goes whenever the window is briefly inactive, and coming back must not
+    // count as a new start (reloading the address over what was typed, and
+    // the bar's layout moving under the fingers).
+    readonly property bool editing: input.focus
     readonly property bool started: page.url !== "" && page.url !== "about:blank"
     readonly property bool controls: started && !editing
 
@@ -31,7 +36,7 @@ Rectangle {
     // The strip: as tall as the shell's status bar, plus the home-indicator
     // room the full bar has. This is also the page's reserved bottom space.
     property real stripContent: 24
-    readonly property real stripHeight: stripContent + Math.max(0, bottomInset - 8)
+    readonly property real stripHeight: stripContent + Math.max(0, homeInset - 8)
     // The address slides to the centre over the collapse (false: it moves
     // there at once).
     property bool addressSlides: true
@@ -47,7 +52,7 @@ Rectangle {
         input.selectAll()
     }
 
-    implicitHeight: 8 + 46 + (atBottom ? Math.max(8, bottomInset) : 8)
+    implicitHeight: 8 + 46 + (atBottom && !editing ? Math.max(8, homeInset) : 8)
     color: Theme.bg
 
     // The hairline toward the page.
@@ -160,24 +165,26 @@ Rectangle {
                 verticalAlignment: TextInput.AlignVCenter
                 // Drawn only while typing; otherwise the label below shows
                 // the address.
-                color: activeFocus ? Theme.bright : "transparent"
+                color: focus ? Theme.bright : "transparent"
                 selectionColor: Theme.accent
                 selectedTextColor: Theme.accentFg
                 font.family: Theme.font
                 font.pixelSize: 14
                 clip: true
-                autoScroll: activeFocus
+                autoScroll: focus
                 inputMethodHints: Qt.ImhUrlCharactersOnly | Qt.ImhNoAutoUppercase | Qt.ImhNoPredictiveText
                 caretColor: Theme.bright
                 Accessible.name: qsTr("Address or search")
                 // Only the address while not typing; the whole URL to edit.
                 Binding on text {
                     value: bar.page.displayUrl
-                    when: !input.activeFocus
+                    when: !input.focus
                     restoreMode: Binding.RestoreNone
                 }
-                onActiveFocusChanged: {
-                    if (activeFocus) {
+                // Once per start of typing; a window that was inactive for a
+                // moment keeps what was typed.
+                onFocusChanged: {
+                    if (focus) {
                         text = bar.page.url === "about:blank" ? "" : bar.page.url
                         selectAll()
                     } else {
@@ -209,7 +216,7 @@ Rectangle {
                 readonly property color tint: Qt.rgba(Theme.bright.r + (Theme.fg.r - Theme.bright.r) * bar.collapse,
                                                       Theme.bright.g + (Theme.fg.g - Theme.bright.g) * bar.collapse,
                                                       Theme.bright.b + (Theme.fg.b - Theme.bright.b) * bar.collapse, 1)
-                visible: !input.activeFocus && bar.page.displayUrl !== ""
+                visible: !input.focus && bar.page.displayUrl !== ""
                 height: parent.height
                 width: prefixBox.width + domainFull + suffixBox.width
                 scale: size
@@ -282,7 +289,7 @@ Rectangle {
                 anchors.fill: input
                 text: qsTr("Search or enter address")
                 color: Theme.sec
-                visible: input.text === "" && input.preeditText === "" && (input.activeFocus || bar.page.displayUrl === "")
+                visible: input.text === "" && input.preeditText === "" && (input.focus || bar.page.displayUrl === "")
             }
         }
 

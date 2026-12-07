@@ -120,7 +120,9 @@ TextInput {
     // The address field: the tap that focuses it selects everything.
     MouseArea {
         anchors.fill: parent
-        enabled: field.selectAllOnFocus && !field.activeFocus
+        // Not field.activeFocus: after the window was inactive for a moment
+        // a tap must place the caret, not select everything typed.
+        enabled: field.selectAllOnFocus && !field.focus
         visible: enabled
         cursorShape: Qt.IBeamCursor
         onPressed: {
