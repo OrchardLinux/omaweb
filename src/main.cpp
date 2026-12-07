@@ -120,7 +120,9 @@ int main(int argc, char **argv)
     if (const QString shot = qEnvironmentVariable("OMAWEB_SCREENSHOT"); !shot.isEmpty()) {
         // ... and says whether its desktop entry's icon is found (in
         // hicolor where no icon theme is set, as headless).
-        if (QIcon::themeName().isEmpty())
+        fprintf(stderr, "omaweb test: icon theme '%s', paths %s\n", qPrintable(QIcon::themeName()),
+            qPrintable(QIcon::themeSearchPaths().join(QLatin1Char(':'))));
+        if (QIcon::themeName().isEmpty() || !QIcon::hasThemeIcon(QStringLiteral("org.orchardlinux.omaweb")))
             QIcon::setThemeName(QStringLiteral("hicolor"));
         fprintf(stderr, "omaweb test: icon %s\n",
             QIcon::fromTheme(QStringLiteral("org.orchardlinux.omaweb")).isNull() ? "missing" : "found");

@@ -20,8 +20,10 @@ Item {
         anchors.fill: parent
         sourceSize: Qt.size(36, 36)
         asynchronous: true
-        source: (fileIcon.iconName || fileIcon.mimeType) !== ""
-            ? "image://fileicons/" + encodeURIComponent(fileIcon.iconName || fileIcon.mimeType) : ""
+        readonly property string wanted: fileIcon.iconName || fileIcon.mimeType
+        // Asked for only where the theme has it: no warning for the rest.
+        source: wanted !== "" && fileIcon.visible && OmawebApp.hasIcon(wanted)
+            ? "image://fileicons/" + encodeURIComponent(wanted) : ""
     }
     Icon {
         anchors.centerIn: parent
