@@ -1,5 +1,7 @@
 # Omaweb
 
+Adapted from Berkay Kösebay's ([brkosebay](https://github.com/brkosebay)) Python prototype, Omarchy Web.
+
 A small touch browser for Omarchy A, on Qt Quick and WPE WebKit. One page
 per window, an address field that searches with DuckDuckGo's HTML results,
 a content filter, JavaScript switched per site, media only after a tap, a
@@ -7,7 +9,7 @@ mobile user agent, one browser process that later launches hand their link
 to, and a stay-warm mode for quick opens on phones and tablets.
 
 Its dependencies are Qt 6 and Arch Linux ARM's stock `wpewebkit` (2.54,
-aarch64 and armv7h): no GTK, no GNOME or KDE application libraries.
+aarch64 and armv7h): no GTK and no desktop-environment libraries.
 
 **State:** engine groundwork. The bar on top of the page is a placeholder
 for exercising the engine (`qml/PlaceholderBar.qml`); the designed UI
