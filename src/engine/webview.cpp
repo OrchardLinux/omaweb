@@ -999,9 +999,9 @@ QSGNode *WebView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
             auto *tile = static_cast<BufferTileNode *>(child);
             const double top = index * tileHeight;
             const QRectF target(0, top, bounds.width(), qMin<double>(tileHeight, bounds.height() - top));
-            const QRectF source(0, top * sy, target.width() * sx, target.height() * sy);
+            const QRectF sourceRect(0, top * sy, target.width() * sx, target.height() * sy);
             const bool moved = tile->target() != target;
-            tile->set(m_window, &m_frameImage, target, source);
+            tile->set(m_window, &m_frameImage, target, sourceRect);
             if (moved || (source && (repaintAll || damage.isEmpty() || damage.intersects(target.toAlignedRect()))))
                 tile->markDirty(QSGNode::DirtyMaterial);
         }
