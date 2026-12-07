@@ -105,6 +105,9 @@ void BrowserEngine::configureGraphicsEnvironment(bool software)
             qputenv("WEBKIT_SKIA_MSAA_SAMPLE_COUNT", "0");
     }
     const long cores = sysconf(_SC_NPROCESSORS_ONLN);
+    if (cores > 0 && cores <= 2 && !qEnvironmentVariableIsSet("WEBKIT_SKIA_ENABLE_DDL")
+        && qgetenv("OMAWEB_SKIA_DDL_AUTO") != "1")
+        qputenv("WEBKIT_SKIA_ENABLE_DDL", "0");
     if (!software && cores > 0 && cores <= 2 && !qEnvironmentVariableIsSet("WEBKIT_SKIA_GPU_PAINTING_THREADS")
         && qgetenv("OMAWEB_SKIA_THREADS_AUTO") != "1")
         qputenv("WEBKIT_SKIA_GPU_PAINTING_THREADS", "1");
