@@ -692,8 +692,9 @@ static void applyFeatureOverrides(WebKitSettings *settings)
         overrides.prepend("-UseSkiaForComposition");
     else if (compositor == "skia")
         overrides.prepend("+UseSkiaForComposition");
-    if (overrides.size() == 1 && overrides.first().isEmpty())
-        return;
+    const auto webGPU = qgetenv("OMAWEB_WEBGPU");
+    const bool enableWebGPU = webGPU == "1" || (webGPU != "0" && BrowserEngine::instance()->mode() != RenderMode::Software);
+    overrides.prepend(enableWebGPU ? "+WebGPU" : "-WebGPU");
 
     WebKitFeatureList *features = webkit_settings_get_all_features();
     for (QByteArray entry : overrides) {
