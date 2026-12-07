@@ -296,6 +296,10 @@ QString WebView::url() const
 {
     if (!m_webView)
         return m_pendingUri;
+    // A load that failed before committing leaves WebKit on the previous
+    // address; the bar shows the one that failed, with its error page.
+    if (!m_errorKind.isEmpty() && !m_failedUri.isEmpty())
+        return m_failedUri;
     return QString::fromUtf8(webkit_web_view_get_uri(m_webView));
 }
 
@@ -656,6 +660,7 @@ gboolean WebView::onLoadFailed(WebKitWebView *, WebKitLoadEvent, const char *uri
             || g_error_matches(error, WEBKIT_POLICY_ERROR, WEBKIT_POLICY_ERROR_FRAME_LOAD_INTERRUPTED_BY_POLICY_CHANGE)))
         return FALSE;
     const QString failed = QString::fromUtf8(uri);
+    self->m_failedUri = failed;
     Q_EMIT self->loadFailed(failed, QString::fromUtf8(error ? error->message : ""));
     // The shell's error page replaces WebKit's own.
     GNetworkMonitor *monitor = g_network_monitor_get_default();
@@ -1352,14 +1357,17 @@ QString WebView::addressSuffix() const
 
 void WebView::setError(const QString &kind, const QString &host, const QString &detail)
 {
-    if (kind.isEmpty())
+    if (kind.isEmpty()) {
         g_clear_object(&m_certificate);
+        m_failedUri.clear();
+    }
     if (kind == m_errorKind && host == m_errorHost && detail == m_errorDetail)
         return;
     m_errorKind = kind;
     m_errorHost = host;
     m_errorDetail = detail;
     Q_EMIT errorChanged();
+    Q_EMIT urlChanged();
 }
 
 void WebView::closePopups()
@@ -1402,6 +1410,7 @@ gboolean WebView::onLoadFailedWithTlsErrors(WebKitWebView *, const char *failing
         g_object_unref(self->m_certificate);
     self->m_certificate = G_TLS_CERTIFICATE(g_object_ref(certificate));
     self->m_certificateUri = QString::fromUtf8(failingUri);
+    self->m_failedUri = self->m_certificateUri;
     // Set after the certificate: setError clears it only for "no error".
     self->m_errorKind.clear();
     self->setError(QStringLiteral("certificate"), omaweb::siteHost(self->m_certificateUri), certificateErrorCode(unsigned(errors)));

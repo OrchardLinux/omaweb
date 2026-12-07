@@ -323,6 +323,7 @@ private:
     QString m_errorKind;
     QString m_errorHost;
     QString m_errorDetail;
+    QString m_failedUri; // the address the error page is about
     GTlsCertificate *m_certificate = nullptr;
     QString m_certificateUri;
 
