@@ -226,6 +226,8 @@ Rectangle {
                         width: label.prefixFull
                         height: parent.height
                         elide: Text.ElideLeft
+                        // Cut short, it still ends right at the domain.
+                        horizontalAlignment: Text.AlignRight
                         color: label.tint
                         opacity: label.going
                         text: bar.page.addressPrefix
