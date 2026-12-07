@@ -99,8 +99,7 @@ QString loadErrorCode(const GError *error)
         case G_IO_ERROR_TIMED_OUT: return QStringLiteral("net::ERR_TIMED_OUT");
         case G_IO_ERROR_HOST_UNREACHABLE: return QStringLiteral("net::ERR_ADDRESS_UNREACHABLE");
         case G_IO_ERROR_NETWORK_UNREACHABLE: return QStringLiteral("net::ERR_INTERNET_DISCONNECTED");
-        case G_IO_ERROR_CONNECTION_CLOSED:
-        case G_IO_ERROR_BROKEN_PIPE: return QStringLiteral("net::ERR_CONNECTION_CLOSED");
+        case G_IO_ERROR_CONNECTION_CLOSED: return QStringLiteral("net::ERR_CONNECTION_CLOSED"); // = BROKEN_PIPE
         default: break;
         }
     }
@@ -1690,7 +1689,7 @@ gboolean WebView::onShowNotification(WebKitWebView *, WebKitNotification *notifi
         title = self->siteHost();
     message << QStringLiteral("Omaweb") << quint32(0) << QStringLiteral("org.orchardlinux.omaweb") << title
             << QString::fromUtf8(webkit_notification_get_body(notification)) << QStringList() << QVariantMap() << qint32(-1);
-    QDBusConnection::sessionBus().asyncCall(message);
+    QDBusConnection::sessionBus().send(message); // no answer needed
     return TRUE;
 }
 
