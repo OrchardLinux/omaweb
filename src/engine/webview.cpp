@@ -247,10 +247,13 @@ public:
         if (!painter)
             return;
         painter->save();
-        painter->setTransform(matrix()->toTransform());
-        painter->setOpacity(inheritedOpacity());
+        // The clip region is in device coordinates: set it before the
+        // transform, or it is transformed too (alternate bands came out
+        // black on a 2x screen).
         if (const QRegion *clip = state->clipRegion(); clip && !clip->isEmpty())
             painter->setClipRegion(*clip, Qt::ReplaceClip);
+        painter->setTransform(matrix()->toTransform());
+        painter->setOpacity(inheritedOpacity());
         painter->drawImage(m_target, *m_image, m_source);
         painter->restore();
     }

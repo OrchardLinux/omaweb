@@ -16,7 +16,9 @@ Python prototype, Omarchy Web (OrchardLinux/omarchy-a#193), which he built
 and measured on the iPhone 5. The ad and tracker list comes from AdAway
 (CC BY 3.0, see data/README.md).
 
-**State:** engine groundwork; not yet run on a device.
+**State:** the designed interface and every pop-up are in; CI builds the
+package for aarch64 and armv7h and starts it headless on the software path.
+Not yet tried on a device.
 
 - How it works: [docs/engine.md](docs/engine.md)
 - Building and testing: [docs/development.md](docs/development.md)
