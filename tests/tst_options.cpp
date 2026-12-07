@@ -1,0 +1,98 @@
+// The command line and the resident defaults.
+#include "core/options.h"
+
+#include <QFile>
+#include <QTemporaryDir>
+#include <QTest>
+
+using namespace omaweb;
+
+class OptionsTest : public QObject
+{
+    Q_OBJECT
+private Q_SLOTS:
+    void targetsJoin()
+    {
+        QString error;
+        const auto options = parseOptions({"iphone", "5", "battery"}, &error);
+        QVERIFY(options);
+        QCOMPARE(options->target(), QString("iphone 5 battery"));
+    }
+
+    void flags()
+    {
+        QString error;
+        const auto options = parseOptions({"--resident", "--new-window", "https://example.com"}, &error);
+        QVERIFY(options);
+        QVERIFY(options->resident);
+        QVERIFY(options->newWindow);
+        QVERIFY(options->wantsResident());
+        QCOMPARE(options->target(), QString("https://example.com"));
+    }
+
+    void hiddenAndDaemonImplyResident()
+    {
+        QString error;
+        QVERIFY(parseOptions({"--hidden"}, &error)->wantsResident());
+        QVERIFY(parseOptions({"--daemon"}, &error)->wantsResident());
+        QVERIFY(!parseOptions({}, &error)->wantsResident());
+    }
+
+    void trimMinutes()
+    {
+        QString error;
+        QCOMPARE(*parseOptions({"--idle-trim-minutes", "0.5"}, &error)->idleTrimMinutes, 0.5);
+        QCOMPARE(*parseOptions({"--idle-trim-minutes=0"}, &error)->idleTrimMinutes, 0.0);
+        QVERIFY(!parseOptions({"--idle-trim-minutes", "-1"}, &error));
+        QVERIFY(!parseOptions({"--idle-trim-minutes", "soon"}, &error));
+        QVERIFY(!parseOptions({"--idle-trim-minutes"}, &error));
+        QVERIFY(!parseTrimMinutes("1e12"));
+        QVERIFY(!parseTrimMinutes("nan"));
+    }
+
+    void unknownOption()
+    {
+        QString error;
+        QVERIFY(!parseOptions({"--bogus"}, &error));
+        QVERIFY(error.contains("--bogus"));
+    }
+
+    void doubleDashEndsOptions()
+    {
+        QString error;
+        const auto options = parseOptions({"--", "--resident"}, &error);
+        QVERIFY(options);
+        QVERIFY(!options->resident);
+        QCOMPARE(options->target(), QString("--resident"));
+    }
+
+    void residentDefault()
+    {
+        QTemporaryDir dir;
+        qunsetenv("OMAWEB_RESIDENT");
+        QVERIFY(!residentByDefault(dir.path()));
+        QFile marker(dir.filePath("resident"));
+        QVERIFY(marker.open(QIODevice::WriteOnly));
+        marker.close();
+        QVERIFY(residentByDefault(dir.path()));
+        qputenv("OMAWEB_RESIDENT", "off");
+        QVERIFY(!residentByDefault(dir.path()));
+        qputenv("OMAWEB_RESIDENT", "YES");
+        QVERIFY(residentByDefault(QString()));
+        qunsetenv("OMAWEB_RESIDENT");
+    }
+
+    void idleDefault()
+    {
+        qunsetenv("OMAWEB_IDLE_TRIM_MINUTES");
+        QCOMPARE(idleTrimMinutesByDefault(), 5.0);
+        qputenv("OMAWEB_IDLE_TRIM_MINUTES", "2");
+        QCOMPARE(idleTrimMinutesByDefault(), 2.0);
+        qputenv("OMAWEB_IDLE_TRIM_MINUTES", "junk");
+        QCOMPARE(idleTrimMinutesByDefault(), 5.0);
+        qunsetenv("OMAWEB_IDLE_TRIM_MINUTES");
+    }
+};
+
+QTEST_GUILESS_MAIN(OptionsTest)
+#include "tst_options.moc"
