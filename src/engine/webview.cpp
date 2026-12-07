@@ -1756,7 +1756,7 @@ gboolean WebView::onShowNotification(WebKitWebView *, WebKitNotification *notifi
     QString title = QString::fromUtf8(webkit_notification_get_title(notification));
     if (title.isEmpty())
         title = self->siteHost();
-    message << QStringLiteral("Omaweb") << quint32(0) << QStringLiteral("org.orchardlinux.omaweb") << title
+    message << QStringLiteral("Omaweb") << quint32(0) << QStringLiteral("omarchy-browser") << title
             << QString::fromUtf8(webkit_notification_get_body(notification)) << QStringList() << QVariantMap() << qint32(-1);
     QDBusConnection::sessionBus().send(message); // no answer needed
     return TRUE;
