@@ -1,0 +1,56 @@
+// One browser process per user session. The first omaweb becomes the
+// primary and listens on a local socket in $XDG_RUNTIME_DIR; a later launch
+// connects, sends its command line and exits with the primary's answer, so
+// opening a link reuses the warm browser. Same idea as Berkay Kösebay's
+// GApplication remote forwarding (omarchy-a#193), on a Qt local socket so
+// it needs no session bus.
+#pragma once
+
+#include <QLocalServer>
+#include <QObject>
+#include <QString>
+#include <QStringList>
+
+#include <functional>
+#include <optional>
+
+namespace omaweb {
+
+class SingleInstance : public QObject
+{
+    Q_OBJECT
+public:
+    // What the primary answers a forwarded command line with.
+    struct Reply {
+        int exitCode = 0;
+        QString output;
+    };
+    using Handler = std::function<Reply(const QStringList &arguments)>;
+
+    // name is the socket file's name inside the runtime directory.
+    explicit SingleInstance(const QString &name = QStringLiteral("omaweb"), QObject *parent = nullptr);
+    ~SingleInstance() override;
+
+    // $XDG_RUNTIME_DIR/<name>.socket (a private temporary directory when
+    // XDG_RUNTIME_DIR is unset).
+    QString socketPath() const;
+
+    // Sends arguments to a running primary. Returns its reply, or nullopt
+    // when no primary answers (none runs, or it did not answer in time).
+    std::optional<Reply> forward(const QStringList &arguments, int timeoutMs = 3000) const;
+
+    // Becomes the primary. A stale socket left by a crashed primary is
+    // replaced; a live one is not. Returns false when another primary won.
+    bool listen(Handler handler);
+
+    bool isPrimary() const { return m_server.isListening(); }
+
+private:
+    void onNewConnection();
+
+    QString m_name;
+    QLocalServer m_server;
+    Handler m_handler;
+};
+
+} // namespace omaweb

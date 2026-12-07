@@ -1,0 +1,76 @@
+cmake_minimum_required(VERSION 3.21)
+project(omaweb VERSION 0.1.0 DESCRIPTION "Touch browser for Omarchy A" LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+include(GNUInstallDirs)
+
+# The browser needs WPE WebKit 2.54 (Linux). Without it (OMAWEB_BUILD_APP=OFF)
+# only the engine-independent core and its tests build, on any system with Qt.
+option(OMAWEB_BUILD_APP "Build the browser (needs wpewebkit 2.54 with WPE Platform)" ON)
+option(OMAWEB_BUILD_TESTS "Build the unit tests" ON)
+
+find_package(Qt6 6.5 REQUIRED COMPONENTS Core Network)
+qt_standard_project_setup(REQUIRES 6.5)
+# GLib's headers use "signals" as a name; Qt's keyword macros would break them.
+add_compile_definitions(QT_NO_KEYWORDS)
+
+# What the browser decides without WebKit: addresses, site preferences, the
+# content filter's cache plan, command line, resident policy, single instance.
+add_library(omaweb_core STATIC
+    src/core/address.cpp src/core/address.h
+    src/core/filtercache.cpp src/core/filtercache.h
+    src/core/options.cpp src/core/options.h
+    src/core/residentpolicy.cpp src/core/residentpolicy.h
+    src/core/singleinstance.cpp src/core/singleinstance.h
+    src/core/siteprefs.cpp src/core/siteprefs.h
+)
+target_include_directories(omaweb_core PUBLIC src)
+target_link_libraries(omaweb_core PUBLIC Qt6::Core Qt6::Network)
+
+if(OMAWEB_BUILD_APP)
+    find_package(Qt6 6.5 REQUIRED COMPONENTS Gui Quick)
+    find_package(PkgConfig REQUIRED)
+    # wpe-platform-2.0 is part of the wpewebkit package; egl and gio come
+    # with mesa/libglvnd and glib2, which wpewebkit depends on anyway.
+    pkg_check_modules(WPE REQUIRED IMPORTED_TARGET
+        wpe-webkit-2.0>=2.54 wpe-platform-2.0 egl gio-2.0)
+
+    qt_add_executable(omaweb
+        src/main.cpp
+        src/app.cpp src/app.h
+        src/engine/browserengine.cpp src/engine/browserengine.h
+        src/engine/webkitfilterstore.cpp src/engine/webkitfilterstore.h
+        src/engine/webview.cpp src/engine/webview.h
+        src/engine/wpeplatform.cpp src/engine/wpeplatform.h
+    )
+    qt_add_qml_module(omaweb
+        URI Omaweb
+        VERSION 1.0
+        QML_FILES
+            qml/BrowserWindow.qml
+            qml/PlaceholderBar.qml
+    )
+    target_include_directories(omaweb PRIVATE src src/engine)
+    target_compile_definitions(omaweb PRIVATE
+        OMAWEB_VERSION="${PROJECT_VERSION}"
+        OMAWEB_DATADIR="${CMAKE_INSTALL_FULL_DATADIR}/omaweb")
+    target_link_libraries(omaweb PRIVATE omaweb_core Qt6::Gui Qt6::Quick PkgConfig::WPE)
+
+    install(TARGETS omaweb RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+    install(FILES data/rules.json data/rules.version data/README.md
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/omaweb)
+    install(FILES data/omaweb.desktop DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+endif()
+
+if(OMAWEB_BUILD_TESTS)
+    enable_testing()
+    find_package(Qt6 6.5 REQUIRED COMPONENTS Test)
+    foreach(name address siteprefs filtercache options residentpolicy singleinstance rules)
+        qt_add_executable(tst_${name} tests/tst_${name}.cpp)
+        target_link_libraries(tst_${name} PRIVATE omaweb_core Qt6::Test)
+        target_compile_definitions(tst_${name} PRIVATE OMAWEB_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
+        add_test(NAME ${name} COMMAND tst_${name})
+        set_tests_properties(${name} PROPERTIES TIMEOUT 60 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    endforeach()
+endif()

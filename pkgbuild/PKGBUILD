@@ -1,0 +1,30 @@
+# Builds the package from this checkout (no download), like Omactivity's
+# pkgbuild/PKGBUILD: for a release workflow that runs makepkg in an Arch
+# Linux ARM container. DRAFT: no workflow exists for Omaweb yet.
+pkgname=omaweb
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Touch browser for Omarchy A on Qt Quick and WPE WebKit"
+arch=('aarch64' 'armv7h')
+url='https://github.com/OrchardLinux/omaweb'
+license=('GPL-2.0-or-later' 'CC-BY-3.0')
+# wpewebkit brings wpe-platform-2.0, EGL (mesa/libglvnd) and GLib.
+depends=('qt6-base' 'qt6-declarative' 'wpewebkit')
+makedepends=('cmake' 'ninja' 'pkgconf')
+
+_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+
+build() {
+    cmake -S "$_root" -B "$srcdir/build" -G Ninja \
+        -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+    cmake --build "$srcdir/build"
+}
+
+check() {
+    QT_QPA_PLATFORM=offscreen ctest --test-dir "$srcdir/build" --output-on-failure
+}
+
+package() {
+    DESTDIR="$pkgdir" cmake --install "$srcdir/build"
+    install -Dm644 "$_root/LICENSE" "$pkgdir/usr/share/licenses/omaweb/LICENSE"
+}

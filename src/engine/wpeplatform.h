@@ -1,0 +1,79 @@
+// Omaweb's own WPE Platform: a WPEDisplay, WPEToplevel, WPEView and
+// WPEInputMethodContext that hand WebKit's frames and input-method requests
+// to a Qt Quick item instead of to Wayland or DRM.
+//
+// WPE WebKit 2.54 (Arch Linux ARM's wpewebkit) renders through "WPE
+// Platform" (wpe-platform-2.0). A platform is a set of GObject subclasses;
+// WebKit calls WPEViewClass::render_buffer with every new frame as a
+// WPEBuffer: a WPEBufferDMABuf when the page is drawn on the GPU, a
+// WPEBufferSHM when it is drawn into shared memory
+// (wpe-platform/wpe/WPEView.h, WPEBuffer.h, WPEBufferDMABuf.h,
+// WPEBufferSHM.h). Which of the two WebKit uses follows from the display:
+// with a DRM device (WPEDisplayClass::get_drm_device) the web process may
+// render with the GPU into DMA-BUFs; without one it only has shared memory
+// (WebKit's WebProcessPoolGLib.cpp and AcceleratedSurface.cpp).
+//
+// The structure follows WebKit's own Qt 6 platform (Source/WebKit/UIProcess/
+// API/wpe/qt6/WPEDisplayQtQuick.cpp, WPEViewQtQuick.cpp, Igalia, BSD-2), which
+// Arch does not build; this is a separate implementation that also covers
+// the software renderer, damage, scale, touch points and the input method.
+#pragma once
+
+#include <wpe/wpe-platform.h>
+
+#include <QString>
+
+namespace omaweb {
+
+enum class RenderMode {
+    OpenGL,   // Qt Quick renders with OpenGL ES: frames arrive as DMA-BUFs
+    Software, // Qt Quick's software renderer: frames arrive in shared memory
+};
+
+// The Qt side of one WPEView. All calls come on the GUI thread (WebKit runs
+// on the GLib main context, which Qt's event loop dispatches).
+class ViewSink
+{
+public:
+    virtual ~ViewSink() = default;
+
+    // A new frame. damage is in buffer pixels (n == 0: everything changed).
+    // Return true to take the buffer: the sink then calls bufferRendered()
+    // once it is on screen and bufferReleased() when it stops showing it.
+    virtual bool renderBuffer(WPEBuffer *buffer, const WPERectangle *damage, guint nDamage) = 0;
+    virtual void setCursorName(const char *name) { Q_UNUSED(name); }
+
+    // The page's editable element gained or lost the input focus, moved its
+    // caret, or changed the text around it (input method support).
+    virtual void imeFocusIn(WPEInputMethodContext *context) = 0;
+    virtual void imeFocusOut(WPEInputMethodContext *context) = 0;
+    virtual void imeCursorArea(int x, int y, int width, int height) = 0;
+    virtual void imeSurrounding(const QString &text, int cursor, int anchor) = 0;
+    virtual void imeReset() = 0;
+};
+
+// A connected display. In OpenGL mode eglDisplay is Qt's EGLDisplay; the
+// DRM device behind it is looked up with EGL_EXT_device_query. In Software
+// mode eglDisplay is ignored and the display has no EGL and no DRM device.
+// Returns nullptr and sets error when the display cannot be used.
+WPEDisplay *createDisplay(RenderMode mode, void *eglDisplay, QString *error);
+
+RenderMode displayMode(WPEDisplay *display);
+// Whether WebKit was given a DRM device (and so can send DMA-BUFs), and if
+// not, why not.
+bool displayHasDrmDevice(WPEDisplay *display);
+QString displayDrmProblem(WPEDisplay *display);
+
+void setViewSink(WPEView *view, ViewSink *sink);
+
+// The toplevel side: size in logical pixels, scale = device pixel ratio.
+void resizeView(WPEView *view, int width, int height);
+void setViewScale(WPEView *view, double scale);
+void setViewActive(WPEView *view, bool active);
+
+// Input method results, from Qt to WebKit.
+void imeCommit(WPEInputMethodContext *context, const QString &text);
+void imeSetPreedit(WPEInputMethodContext *context, const QString &text, int cursor);
+void imeDeleteSurrounding(WPEInputMethodContext *context, int offset, int count);
+
+} // namespace omaweb

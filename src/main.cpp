@@ -1,0 +1,120 @@
+// Omaweb: a small touch browser for Omarchy A, on WPE WebKit and Qt Quick.
+#include "app.h"
+#include "core/options.h"
+#include "core/singleinstance.h"
+#include "engine/browserengine.h"
+
+#include <gio/gio.h>
+
+#include <QDir>
+#include <QFileInfo>
+#include <QGuiApplication>
+#include <QQmlApplicationEngine>
+#include <QQuickWindow>
+
+#include <cstdio>
+
+namespace {
+
+void print(const QString &text, FILE *stream)
+{
+    if (text.isEmpty())
+        return;
+    const QByteArray bytes = text.toLocal8Bit();
+    fwrite(bytes.constData(), 1, size_t(bytes.size()), stream);
+    fflush(stream);
+}
+
+// A relative file name means a file in this directory; the primary has
+// another one, so make it absolute before forwarding.
+QStringList resolveFileArguments(QStringList arguments)
+{
+    for (QString &arg : arguments) {
+        if (!arg.startsWith(QLatin1Char('-')) && !arg.startsWith(QLatin1Char('/')) && !arg.contains(QLatin1String("://"))
+            && QFileInfo(arg).isFile())
+            arg = QFileInfo(arg).absoluteFilePath();
+    }
+    return arguments;
+}
+
+void onLowMemory(GMemoryMonitor *, GMemoryMonitorWarningLevel, gpointer app)
+{
+    static_cast<omaweb::App *>(app)->memoryPressure();
+}
+
+} // namespace
+
+int main(int argc, char **argv)
+{
+    QStringList arguments;
+    for (int i = 1; i < argc; ++i)
+        arguments.append(QString::fromLocal8Bit(argv[i]));
+    arguments = resolveFileArguments(arguments);
+
+    QString error;
+    const std::optional<omaweb::Options> options = omaweb::parseOptions(arguments, &error);
+    if (!options) {
+        print(QStringLiteral("omaweb: %1\n").arg(error), stderr);
+        return 2;
+    }
+    if (options->help) {
+        print(omaweb::usageText(), stdout);
+        return 0;
+    }
+
+    // A running browser takes the command line: no window system, no WebKit
+    // in this process.
+    omaweb::SingleInstance instance;
+    if (const auto reply = instance.forward(arguments)) {
+        print(reply->output, reply->exitCode ? stderr : stdout);
+        return reply->exitCode;
+    }
+    if (options->quit)
+        return 0;
+    if (options->ping)
+        return 1;
+
+    // Zero-copy frames need Qt Quick on OpenGL ES (DMA-BUF -> EGLImage) or on
+    // its software renderer (shared memory -> QPainter); Vulkan would mean a
+    // copy per frame.
+    const bool software = qgetenv("OMAWEB_RENDERER") == "software" || qgetenv("QT_QUICK_BACKEND") == "software";
+    QQuickWindow::setGraphicsApi(software ? QSGRendererInterface::Software : QSGRendererInterface::OpenGL);
+
+    QGuiApplication app(argc, argv);
+    QCoreApplication::setOrganizationName(QStringLiteral("omaweb"));
+    QCoreApplication::setApplicationName(QStringLiteral("omaweb"));
+    QCoreApplication::setApplicationVersion(QStringLiteral(OMAWEB_VERSION));
+    QGuiApplication::setApplicationDisplayName(QStringLiteral("Web"));
+    QGuiApplication::setDesktopFileName(QStringLiteral("omaweb"));
+
+    omaweb::BrowserEngine browser;
+    QQmlApplicationEngine engine;
+    omaweb::App omawebApp(&engine, &browser);
+    omaweb::App::setInstance(&omawebApp);
+
+    if (!instance.listen([&omawebApp](const QStringList &forwarded) { return omawebApp.handle(forwarded); })) {
+        // Another omaweb started at the same moment and won.
+        if (const auto reply = instance.forward(arguments)) {
+            print(reply->output, reply->exitCode ? stderr : stdout);
+            return reply->exitCode;
+        }
+        print(QStringLiteral("omaweb: another instance is starting\n"), stderr);
+        return 1;
+    }
+
+    GMemoryMonitor *memoryMonitor = g_memory_monitor_dup_default();
+    if (memoryMonitor)
+        g_signal_connect(memoryMonitor, "low-memory-warning", G_CALLBACK(onLowMemory), &omawebApp);
+
+    const omaweb::SingleInstance::Reply reply = omawebApp.handle(arguments);
+    print(reply.output, reply.exitCode ? stderr : stdout);
+    if (reply.exitCode)
+        return reply.exitCode;
+
+    const int status = app.exec();
+    if (memoryMonitor) {
+        g_signal_handlers_disconnect_by_data(memoryMonitor, &omawebApp);
+        g_object_unref(memoryMonitor);
+    }
+    return status;
+}

@@ -1,0 +1,11 @@
+{
+  "repository": "OrchardLinux/omaweb",
+  "version_file": "CMakeLists.txt",
+  "version_pattern": "^project\\(omaweb VERSION ([0-9.]+)",
+  "version": "0.1.0",
+  "commit": "COMMIT",
+  "url": "https://github.com/OrchardLinux/omaweb/archive/COMMIT.tar.gz",
+  "sha256": "SHA256",
+  "track": "releases",
+  "tag": "v0.1.0"
+}

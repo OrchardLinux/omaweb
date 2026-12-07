@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Web
+Comment=Browse the web
+Exec=omaweb %u
+Icon=web-browser
+Categories=Network;WebBrowser;
+MimeType=x-scheme-handler/http;x-scheme-handler/https;text/html;
+Terminal=false
+StartupNotify=true

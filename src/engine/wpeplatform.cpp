@@ -1,0 +1,463 @@
+#include "wpeplatform.h"
+
+#include <EGL/egl.h>
+#include <EGL/eglext.h>
+
+#include <QByteArray>
+#include <QList>
+#include <QStringView>
+
+#include <cstring>
+
+#ifndef EGL_DRM_RENDER_NODE_FILE_EXT
+#define EGL_DRM_RENDER_NODE_FILE_EXT 0x3377
+#endif
+
+using omaweb::RenderMode;
+using omaweb::ViewSink;
+
+// ---------------------------------------------------------------------------
+// OmawebDisplay
+// ---------------------------------------------------------------------------
+
+struct OmawebDisplay {
+    WPEDisplay parent_instance;
+    RenderMode mode;
+    EGLDisplay eglDisplay;
+    WPEDRMDevice *drmDevice;
+    char *drmProblem;
+};
+struct OmawebDisplayClass {
+    WPEDisplayClass parent_class;
+};
+static GType omaweb_display_get_type();
+G_DEFINE_TYPE(OmawebDisplay, omaweb_display, WPE_TYPE_DISPLAY)
+#define OMAWEB_DISPLAY(obj) (G_TYPE_CHECK_INSTANCE_CAST((obj), omaweb_display_get_type(), OmawebDisplay))
+#define OMAWEB_IS_DISPLAY(obj) (G_TYPE_CHECK_INSTANCE_TYPE((obj), omaweb_display_get_type()))
+
+// ---------------------------------------------------------------------------
+// OmawebToplevel: one per view; its size and scale are the Qt item's.
+// ---------------------------------------------------------------------------
+
+struct OmawebToplevel {
+    WPEToplevel parent_instance;
+};
+struct OmawebToplevelClass {
+    WPEToplevelClass parent_class;
+};
+static GType omaweb_toplevel_get_type();
+G_DEFINE_TYPE(OmawebToplevel, omaweb_toplevel, WPE_TYPE_TOPLEVEL)
+
+// ---------------------------------------------------------------------------
+// OmawebView
+// ---------------------------------------------------------------------------
+
+struct OmawebView {
+    WPEView parent_instance;
+    ViewSink *sink;
+};
+struct OmawebViewClass {
+    WPEViewClass parent_class;
+};
+static GType omaweb_view_get_type();
+G_DEFINE_TYPE(OmawebView, omaweb_view, WPE_TYPE_VIEW)
+#define OMAWEB_VIEW(obj) (G_TYPE_CHECK_INSTANCE_CAST((obj), omaweb_view_get_type(), OmawebView))
+#define OMAWEB_IS_VIEW(obj) (G_TYPE_CHECK_INSTANCE_TYPE((obj), omaweb_view_get_type()))
+
+// ---------------------------------------------------------------------------
+// OmawebIMContext: WebKit's input-method requests for one view, answered
+// by Qt's input method (QInputMethod: the on-screen keyboard, or the
+// compositor's text-input protocol).
+// ---------------------------------------------------------------------------
+
+struct OmawebIMContext {
+    WPEInputMethodContext parent_instance;
+    QByteArray *preedit; // UTF-8
+    int preeditCursor;   // characters
+};
+struct OmawebIMContextClass {
+    WPEInputMethodContextClass parent_class;
+};
+static GType omaweb_im_context_get_type();
+G_DEFINE_TYPE(OmawebIMContext, omaweb_im_context, WPE_TYPE_INPUT_METHOD_CONTEXT)
+#define OMAWEB_IM_CONTEXT(obj) (G_TYPE_CHECK_INSTANCE_CAST((obj), omaweb_im_context_get_type(), OmawebIMContext))
+#define OMAWEB_IS_IM_CONTEXT(obj) (G_TYPE_CHECK_INSTANCE_TYPE((obj), omaweb_im_context_get_type()))
+
+static ViewSink *sinkForContext(WPEInputMethodContext *context)
+{
+    WPEView *view = wpe_input_method_context_get_view(context);
+    return view && OMAWEB_IS_VIEW(view) ? OMAWEB_VIEW(view)->sink : nullptr;
+}
+
+// --- display ---------------------------------------------------------------
+
+static bool lookUpDrmDevice(OmawebDisplay *self)
+{
+    auto fail = [self](const char *why) {
+        g_free(self->drmProblem);
+        self->drmProblem = g_strdup(why);
+        return false;
+    };
+    const char *clientExtensions = eglQueryString(EGL_NO_DISPLAY, EGL_EXTENSIONS);
+    if (!clientExtensions || !strstr(clientExtensions, "EGL_EXT_device_query"))
+        return fail("EGL_EXT_device_query is not available");
+
+    auto queryDisplayAttrib = reinterpret_cast<PFNEGLQUERYDISPLAYATTRIBEXTPROC>(eglGetProcAddress("eglQueryDisplayAttribEXT"));
+    auto queryDeviceString = reinterpret_cast<PFNEGLQUERYDEVICESTRINGEXTPROC>(eglGetProcAddress("eglQueryDeviceStringEXT"));
+    if (!queryDisplayAttrib || !queryDeviceString)
+        return fail("EGL device query functions are missing");
+
+    EGLAttrib device = 0;
+    if (!queryDisplayAttrib(self->eglDisplay, EGL_DEVICE_EXT, &device) || !device)
+        return fail("Qt's EGL display has no EGL device");
+    auto eglDevice = reinterpret_cast<EGLDeviceEXT>(device);
+
+    const char *deviceExtensions = queryDeviceString(eglDevice, EGL_EXTENSIONS);
+    if (!deviceExtensions || !strstr(deviceExtensions, "EGL_EXT_device_drm"))
+        return fail("the EGL device is not a DRM device (EGL_EXT_device_drm)");
+    const char *primary = queryDeviceString(eglDevice, EGL_DRM_DEVICE_FILE_EXT);
+    const char *render = strstr(deviceExtensions, "EGL_EXT_device_drm_render_node")
+        ? queryDeviceString(eglDevice, EGL_DRM_RENDER_NODE_FILE_EXT)
+        : nullptr;
+    if (!render)
+        return fail("the EGL device has no DRM render node (EGL_EXT_device_drm_render_node)");
+
+    self->drmDevice = wpe_drm_device_new(primary, render);
+    return self->drmDevice != nullptr;
+}
+
+static gboolean omawebDisplayConnect(WPEDisplay *display, GError **error)
+{
+    auto *self = OMAWEB_DISPLAY(display);
+    if (self->mode == RenderMode::Software)
+        return TRUE;
+    if (self->eglDisplay == EGL_NO_DISPLAY) {
+        g_set_error_literal(error, WPE_DISPLAY_ERROR, WPE_DISPLAY_ERROR_CONNECTION_FAILED, "Qt has no EGL display");
+        return FALSE;
+    }
+    // Without a DRM device WebKit falls back to shared memory; the view
+    // reports that mixed case instead of failing here.
+    lookUpDrmDevice(self);
+    return TRUE;
+}
+
+static WPEToplevel *newToplevel(WPEDisplay *display)
+{
+    return WPE_TOPLEVEL(g_object_new(omaweb_toplevel_get_type(), "display", display, "max-views", 1u, nullptr));
+}
+
+static WPEView *omawebDisplayCreateView(WPEDisplay *display)
+{
+    auto *view = WPE_VIEW(g_object_new(omaweb_view_get_type(), "display", display, nullptr));
+    WPEToplevel *toplevel = newToplevel(display);
+    wpe_view_set_toplevel(view, toplevel);
+    g_object_unref(toplevel);
+    return view;
+}
+
+static WPEToplevel *omawebDisplayCreateToplevel(WPEDisplay *display, guint)
+{
+    return newToplevel(display);
+}
+
+static gpointer omawebDisplayGetEGLDisplay(WPEDisplay *display, GError **error)
+{
+    auto *self = OMAWEB_DISPLAY(display);
+    if (self->mode == RenderMode::Software || self->eglDisplay == EGL_NO_DISPLAY) {
+        g_set_error_literal(error, WPE_DISPLAY_ERROR, WPE_DISPLAY_ERROR_NOT_SUPPORTED, "Omaweb renders in software");
+        return nullptr;
+    }
+    return self->eglDisplay;
+}
+
+static WPEDRMDevice *omawebDisplayGetDRMDevice(WPEDisplay *display)
+{
+    return OMAWEB_DISPLAY(display)->drmDevice;
+}
+
+static WPEInputMethodContext *omawebDisplayCreateInputMethodContext(WPEDisplay *, WPEView *view)
+{
+    return WPE_INPUT_METHOD_CONTEXT(g_object_new(omaweb_im_context_get_type(), "view", view, nullptr));
+}
+
+static void omawebDisplayFinalize(GObject *object)
+{
+    auto *self = OMAWEB_DISPLAY(object);
+    if (self->drmDevice)
+        wpe_drm_device_unref(self->drmDevice);
+    g_free(self->drmProblem);
+    G_OBJECT_CLASS(omaweb_display_parent_class)->finalize(object);
+}
+
+static void omaweb_display_init(OmawebDisplay *self)
+{
+    self->mode = RenderMode::Software;
+    self->eglDisplay = EGL_NO_DISPLAY;
+    self->drmDevice = nullptr;
+    self->drmProblem = nullptr;
+}
+
+static void omaweb_display_class_init(OmawebDisplayClass *klass)
+{
+    G_OBJECT_CLASS(klass)->finalize = omawebDisplayFinalize;
+    auto *displayClass = WPE_DISPLAY_CLASS(klass);
+    displayClass->connect = omawebDisplayConnect;
+    displayClass->create_view = omawebDisplayCreateView;
+    displayClass->create_toplevel = omawebDisplayCreateToplevel;
+    displayClass->get_egl_display = omawebDisplayGetEGLDisplay;
+    displayClass->get_drm_device = omawebDisplayGetDRMDevice;
+    displayClass->create_input_method_context = omawebDisplayCreateInputMethodContext;
+    // get_keymap: WPE's default XKB keymap. get_preferred_buffer_formats:
+    // WPE's default asks the EGL display which DMA-BUF formats it imports
+    // (WPEDisplay.cpp, wpeDisplayPreferredBufferFormats).
+}
+
+// --- toplevel --------------------------------------------------------------
+
+static gboolean omawebToplevelResize(WPEToplevel *toplevel, int width, int height)
+{
+    wpe_toplevel_resized(toplevel, width, height);
+    wpe_toplevel_foreach_view(toplevel, [](WPEToplevel *toplevel, WPEView *view, gpointer) -> gboolean {
+        int w = 0, h = 0;
+        wpe_toplevel_get_size(toplevel, &w, &h);
+        wpe_view_resized(view, w, h);
+        return FALSE;
+    }, nullptr);
+    return TRUE;
+}
+
+static void omaweb_toplevel_init(OmawebToplevel *) { }
+
+static void omaweb_toplevel_class_init(OmawebToplevelClass *klass)
+{
+    WPE_TOPLEVEL_CLASS(klass)->resize = omawebToplevelResize;
+}
+
+// --- view ------------------------------------------------------------------
+
+static gboolean omawebViewRenderBuffer(WPEView *view, WPEBuffer *buffer, const WPERectangle *damage, guint nDamage, GError **error)
+{
+    auto *self = OMAWEB_VIEW(view);
+    if (!self->sink || !self->sink->renderBuffer(buffer, damage, nDamage)) {
+        g_set_error_literal(error, WPE_VIEW_ERROR, WPE_VIEW_ERROR_RENDER_FAILED, "Omaweb view is not shown");
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static void omawebViewSetCursorFromName(WPEView *view, const char *name)
+{
+    if (auto *sink = OMAWEB_VIEW(view)->sink)
+        sink->setCursorName(name);
+}
+
+static void omaweb_view_init(OmawebView *self)
+{
+    self->sink = nullptr;
+}
+
+static void omaweb_view_class_init(OmawebViewClass *klass)
+{
+    auto *viewClass = WPE_VIEW_CLASS(klass);
+    viewClass->render_buffer = omawebViewRenderBuffer;
+    viewClass->set_cursor_from_name = omawebViewSetCursorFromName;
+}
+
+// --- input method context --------------------------------------------------
+
+static void omawebIMGetPreeditString(WPEInputMethodContext *context, gchar **text, GList **underlines, guint *cursorOffset)
+{
+    auto *self = OMAWEB_IM_CONTEXT(context);
+    if (text)
+        *text = g_strdup(self->preedit->constData());
+    if (underlines) {
+        *underlines = nullptr;
+        const glong length = g_utf8_strlen(self->preedit->constData(), -1);
+        if (length > 0)
+            *underlines = g_list_append(nullptr, wpe_input_method_underline_new(0, guint(length)));
+    }
+    if (cursorOffset)
+        *cursorOffset = guint(qMax(0, self->preeditCursor));
+}
+
+static gboolean omawebIMFilterKeyEvent(WPEInputMethodContext *, WPEEvent *)
+{
+    // Qt runs the input method before key events reach the item: composed
+    // text arrives as QInputMethodEvent, so plain key events pass through.
+    return FALSE;
+}
+
+static void omawebIMFocusIn(WPEInputMethodContext *context)
+{
+    if (auto *sink = sinkForContext(context))
+        sink->imeFocusIn(context);
+}
+
+static void omawebIMFocusOut(WPEInputMethodContext *context)
+{
+    if (auto *sink = sinkForContext(context))
+        sink->imeFocusOut(context);
+}
+
+static void omawebIMSetCursorArea(WPEInputMethodContext *context, int x, int y, int width, int height)
+{
+    if (auto *sink = sinkForContext(context))
+        sink->imeCursorArea(x, y, width, height);
+}
+
+static void omawebIMSetSurrounding(WPEInputMethodContext *context, const gchar *text, guint length, guint cursorIndex, guint selectionIndex)
+{
+    auto *sink = sinkForContext(context);
+    if (!sink || !text)
+        return;
+    // WebKit gives byte offsets into UTF-8; Qt counts UTF-16 units.
+    const QByteArray bytes(text, int(length));
+    const int cursor = QString::fromUtf8(bytes.left(int(qMin(cursorIndex, length)))).size();
+    const int anchor = QString::fromUtf8(bytes.left(int(qMin(selectionIndex, length)))).size();
+    sink->imeSurrounding(QString::fromUtf8(bytes), cursor, anchor);
+}
+
+static void omawebIMReset(WPEInputMethodContext *context)
+{
+    auto *self = OMAWEB_IM_CONTEXT(context);
+    self->preedit->clear();
+    self->preeditCursor = 0;
+    if (auto *sink = sinkForContext(context))
+        sink->imeReset();
+}
+
+static void omawebIMFinalize(GObject *object)
+{
+    delete OMAWEB_IM_CONTEXT(object)->preedit;
+    G_OBJECT_CLASS(omaweb_im_context_parent_class)->finalize(object);
+}
+
+static void omaweb_im_context_init(OmawebIMContext *self)
+{
+    self->preedit = new QByteArray;
+    self->preeditCursor = 0;
+}
+
+static void omaweb_im_context_class_init(OmawebIMContextClass *klass)
+{
+    G_OBJECT_CLASS(klass)->finalize = omawebIMFinalize;
+    auto *imClass = WPE_INPUT_METHOD_CONTEXT_CLASS(klass);
+    imClass->get_preedit_string = omawebIMGetPreeditString;
+    imClass->filter_key_event = omawebIMFilterKeyEvent;
+    imClass->focus_in = omawebIMFocusIn;
+    imClass->focus_out = omawebIMFocusOut;
+    imClass->set_cursor_area = omawebIMSetCursorArea;
+    imClass->set_surrounding = omawebIMSetSurrounding;
+    imClass->reset = omawebIMReset;
+}
+
+// ---------------------------------------------------------------------------
+// C++ entry points
+// ---------------------------------------------------------------------------
+
+namespace omaweb {
+
+WPEDisplay *createDisplay(RenderMode mode, void *eglDisplay, QString *error)
+{
+    auto *self = OMAWEB_DISPLAY(g_object_new(omaweb_display_get_type(), nullptr));
+    self->mode = mode;
+    self->eglDisplay = mode == RenderMode::OpenGL && eglDisplay ? static_cast<EGLDisplay>(eglDisplay) : EGL_NO_DISPLAY;
+    GError *gerror = nullptr;
+    if (!wpe_display_connect(WPE_DISPLAY(self), &gerror)) {
+        if (error)
+            *error = QString::fromUtf8(gerror ? gerror->message : "unknown error");
+        g_clear_error(&gerror);
+        g_object_unref(self);
+        return nullptr;
+    }
+    // The input devices decide what the page sees in CSS (pointer: coarse
+    // with a touchscreen) and whether touch events are on.
+    wpe_display_set_available_input_devices(WPE_DISPLAY(self),
+        static_cast<WPEAvailableInputDevices>(WPE_AVAILABLE_INPUT_DEVICE_TOUCHSCREEN | WPE_AVAILABLE_INPUT_DEVICE_KEYBOARD | WPE_AVAILABLE_INPUT_DEVICE_MOUSE));
+    return WPE_DISPLAY(self);
+}
+
+RenderMode displayMode(WPEDisplay *display)
+{
+    return OMAWEB_IS_DISPLAY(display) ? OMAWEB_DISPLAY(display)->mode : RenderMode::Software;
+}
+
+bool displayHasDrmDevice(WPEDisplay *display)
+{
+    return OMAWEB_IS_DISPLAY(display) && OMAWEB_DISPLAY(display)->drmDevice;
+}
+
+QString displayDrmProblem(WPEDisplay *display)
+{
+    if (!OMAWEB_IS_DISPLAY(display))
+        return QStringLiteral("not an Omaweb display");
+    auto *self = OMAWEB_DISPLAY(display);
+    if (self->mode == RenderMode::Software)
+        return QStringLiteral("software rendering");
+    return QString::fromUtf8(self->drmProblem ? self->drmProblem : "");
+}
+
+void setViewSink(WPEView *view, ViewSink *sink)
+{
+    if (OMAWEB_IS_VIEW(view))
+        OMAWEB_VIEW(view)->sink = sink;
+}
+
+void resizeView(WPEView *view, int width, int height)
+{
+    if (auto *toplevel = wpe_view_get_toplevel(view))
+        wpe_toplevel_resize(toplevel, width, height);
+}
+
+void setViewScale(WPEView *view, double scale)
+{
+    if (auto *toplevel = wpe_view_get_toplevel(view)) {
+        if (wpe_toplevel_get_scale(toplevel) != scale)
+            wpe_toplevel_scale_changed(toplevel, scale);
+    }
+}
+
+void setViewActive(WPEView *view, bool active)
+{
+    if (auto *toplevel = wpe_view_get_toplevel(view)) {
+        auto state = wpe_toplevel_get_state(toplevel);
+        auto next = static_cast<WPEToplevelState>(active ? (state | WPE_TOPLEVEL_STATE_ACTIVE) : (state & ~WPE_TOPLEVEL_STATE_ACTIVE));
+        if (next != state)
+            wpe_toplevel_state_changed(toplevel, next);
+    }
+}
+
+void imeCommit(WPEInputMethodContext *context, const QString &text)
+{
+    if (!context || text.isEmpty())
+        return;
+    g_signal_emit_by_name(context, "committed", text.toUtf8().constData());
+}
+
+void imeSetPreedit(WPEInputMethodContext *context, const QString &text, int cursor)
+{
+    if (!context || !OMAWEB_IS_IM_CONTEXT(context))
+        return;
+    auto *self = OMAWEB_IM_CONTEXT(context);
+    const bool wasEmpty = self->preedit->isEmpty();
+    const QByteArray next = text.toUtf8();
+    if (wasEmpty && next.isEmpty())
+        return;
+    // Qt's cursor counts UTF-16 units; WPE's counts characters.
+    self->preeditCursor = int(QStringView(text).left(qBound(0, cursor, int(text.size()))).toUcs4().size());
+    *self->preedit = next;
+    if (wasEmpty)
+        g_signal_emit_by_name(context, "preedit-started");
+    g_signal_emit_by_name(context, "preedit-changed");
+    if (next.isEmpty())
+        g_signal_emit_by_name(context, "preedit-finished");
+}
+
+void imeDeleteSurrounding(WPEInputMethodContext *context, int offset, int count)
+{
+    if (!context || count <= 0)
+        return;
+    g_signal_emit_by_name(context, "delete-surrounding", gint(offset), guint(count));
+}
+
+} // namespace omaweb
