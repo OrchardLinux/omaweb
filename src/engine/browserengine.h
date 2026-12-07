@@ -48,7 +48,7 @@ public:
     JavaScriptPrefs &javascript() { return m_javascript; }
     SitePermissions &permissions() { return m_permissions; }
 
-    // About 1 GiB of RAM or less: no back/forward page cache.
+    // About 2 GiB of RAM or less: no back/forward page cache.
     static bool lowMemoryDevice();
 
     // /usr/share/omaweb, or OMAWEB_DATA_DIR (running from a checkout).

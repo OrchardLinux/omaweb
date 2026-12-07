@@ -23,7 +23,7 @@ App::App(QQmlEngine *engine, BrowserEngine *browser, QObject *parent)
     , m_browser(browser)
 {
     m_policy.setResident(residentByDefault(configDir()));
-    m_policy.setIdleTrimMs(qint64(idleTrimMinutesByDefault() * 60000));
+    m_policy.setIdleTrimMs(qint64(idleTrimMinutesByDefault(BrowserEngine::lowMemoryDevice()) * 60000));
     connect(&m_policy, &ResidentPolicy::trimRequested, this, &App::trimHiddenPages);
     QGuiApplication::setQuitOnLastWindowClosed(!m_policy.resident());
 }

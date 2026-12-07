@@ -238,6 +238,7 @@ private:
     void applyFilter(const QString &host);
     void applyJavaScriptFor(const QString &host);
     void frameShown();
+    void releaseFrameBuffers();
     void setRenderPath(const QString &path, const QString &problem = {});
     void sendKey(QKeyEvent *event, bool press);
 
@@ -296,7 +297,7 @@ private:
     const bool m_allowOpaque = qgetenv("OMAWEB_OPAQUE_WEBVIEW") != "0";
     QString m_lastReportedPath;
     QString m_lastReportedProblem;
-    QImage m_frameImage; // software: wraps the shared memory, no copy
+    bool m_discardFrameNode = false;
 
     // Input method.
     WPEInputMethodContext *m_imContext = nullptr;

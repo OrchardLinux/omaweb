@@ -46,6 +46,6 @@ std::optional<double> parseTrimMinutes(const QString &text);
 bool residentByDefault(const QString &configDirectory);
 
 // Idle trim minutes from OMAWEB_IDLE_TRIM_MINUTES, else the default.
-double idleTrimMinutesByDefault();
+double idleTrimMinutesByDefault(bool lowMemory = false);
 
 } // namespace omaweb
