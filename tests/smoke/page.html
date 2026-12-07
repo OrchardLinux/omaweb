@@ -1,0 +1,13 @@
+<!doctype html>
+<meta name="viewport" content="width=device-width">
+<title>Omaweb smoke test</title>
+<style>body { font: 16px sans-serif; margin: 20px; } img { width: 100%; height: 120px; background: #ccc; }</style>
+<h1>Mountain horses</h1>
+<p>Above the tree line the herds keep to the high pastures from June until the first snow.</p>
+<p><a href="https://example.com/field-report">Field report</a></p>
+<select><option>Denmark</option><option selected>Norway</option><option>Sweden</option></select>
+<script>
+  // The alert dialog shows over the page once it has drawn.
+  if (location.hash === "#alert")
+    setTimeout(() => alert("Your changes were saved."), 1500)
+</script>

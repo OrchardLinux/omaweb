@@ -64,6 +64,21 @@ jobs:
         # repository's releases, which it finds through GITHUB_REPOSITORY.
         run: GITHUB_REPOSITORY=OrchardLinux/packages ci/build-package arch omaweb "${{ matrix.arch }}" "$VERSION"
 
+      # The installed package, started headless: it must come up without a
+      # QML error and show the start screen and a page with a dialog.
+      - name: Start it and take pictures
+        if: matrix.arch == 'aarch64'
+        working-directory: packages
+        run: ci/container aarch64 -v "$PWD:/packages:ro" -v "$PWD/../omaweb:/src:ro" -v "$PWD/out:/out" -- bash /src/ci/smoke-test
+
+      - uses: actions/upload-artifact@v4
+        if: matrix.arch == 'aarch64'
+        with:
+          name: omaweb-pictures
+          path: packages/out/*.png
+          if-no-files-found: error
+          retention-days: 7
+
       - uses: actions/upload-artifact@v4
         with:
           name: omaweb-${{ matrix.arch }}

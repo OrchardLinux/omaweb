@@ -12,6 +12,7 @@
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQuickWindow>
+#include <QTimer>
 
 #include <cstdio>
 
@@ -112,6 +113,23 @@ int main(int argc, char **argv)
     print(reply.output, reply.exitCode ? stderr : stdout);
     if (reply.exitCode)
         return reply.exitCode;
+
+    // Tests (CI's smoke run): OMAWEB_SCREENSHOT=FILE saves the first window
+    // OMAWEB_SCREENSHOT_DELAY seconds (default 10) after start, then quits.
+    if (const QString shot = qEnvironmentVariable("OMAWEB_SCREENSHOT"); !shot.isEmpty()) {
+        const int delay = qEnvironmentVariableIsSet("OMAWEB_SCREENSHOT_DELAY") ? qEnvironmentVariableIntValue("OMAWEB_SCREENSHOT_DELAY") : 10;
+        QTimer::singleShot(delay * 1000, &app, [shot] {
+            int status = 1;
+            for (QWindow *window : QGuiApplication::topLevelWindows()) {
+                auto *quick = qobject_cast<QQuickWindow *>(window);
+                if (quick && quick->isVisible()) {
+                    status = quick->grabWindow().save(shot) ? 0 : 1;
+                    break;
+                }
+            }
+            QCoreApplication::exit(status);
+        });
+    }
 
     const int status = app.exec();
     if (memoryMonitor) {
