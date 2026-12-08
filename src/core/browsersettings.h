@@ -15,4 +15,8 @@ namespace omaweb {
 std::optional<bool> desktopPagesSetting(const QString &directory = configDir());
 bool setDesktopPagesSetting(bool desktop, const QString &directory = configDir());
 
+// WebGPU (experimental, off by default): an empty "webgpu" file turns it on.
+bool webGPUSetting(const QString &directory = configDir());
+bool setWebGPUSetting(bool enabled, const QString &directory = configDir());
+
 } // namespace omaweb

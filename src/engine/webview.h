@@ -46,6 +46,9 @@ class WebView : public QQuickItem, public ViewSink
     Q_PROPERTY(bool javascriptEnabled READ javascriptEnabled NOTIFY javascriptChanged)
     // Desktop pages (the page menu): sites get the desktop user agent.
     Q_PROPERTY(bool desktopPages READ desktopPages NOTIFY desktopPagesChanged)
+    // WebGPU (the page menu, experimental): shown only where WebKit has it.
+    Q_PROPERTY(bool webGPUAvailable READ webGPUAvailable CONSTANT)
+    Q_PROPERTY(bool webGPU READ webGPU NOTIFY webGPUChanged)
     // Whether the content filter is attached to the current page.
     Q_PROPERTY(bool filterActive READ filterActive NOTIFY filterActiveChanged)
     // How frames reach the screen: "gpu-dmabuf", "software-shm",
@@ -106,6 +109,8 @@ public:
     bool canGoForward() const;
     bool javascriptEnabled() const;
     bool desktopPages() const;
+    static bool webGPUAvailable();
+    bool webGPU() const;
     bool filterActive() const { return m_filterAttached; }
     bool pageFullscreen() const { return m_pageFullscreen; }
     QString renderPath() const { return m_renderPath; }
@@ -140,6 +145,7 @@ public:
     Q_INVOKABLE void toggleJavaScript();
     // Saves the choice for every window and reloads open pages with it.
     Q_INVOKABLE void setDesktopPages(bool desktop);
+    Q_INVOKABLE void setWebGPU(bool enabled);
     // Stop the page process (resident mode, memory pressure).
     Q_INVOKABLE void trimWebProcess();
     // Bring a trimmed page back (reloads the last address).
@@ -185,6 +191,7 @@ Q_SIGNALS:
     void historyChanged();
     void javascriptChanged();
     void desktopPagesChanged();
+    void webGPUChanged();
     void filterActiveChanged();
     void renderPathChanged();
     void pageFullscreenChanged();

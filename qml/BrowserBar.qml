@@ -45,7 +45,7 @@ Rectangle {
     readonly property real buttonsLeft: Math.max(0, 1 - collapse / 0.75)
     readonly property real boxLeft: Math.max(0, Math.min(1, 2 - 2 * collapse))
     signal expandRequested()
-    // A long press on Reload: the page menu (desktop pages).
+    // A long press on Reload: the page menu (desktop pages, WebGPU).
     signal pageMenuRequested()
 
     transform: Translate { y: bar.shift }

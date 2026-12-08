@@ -514,6 +514,31 @@ void WebView::setDesktopPages(bool desktop)
         engine->setDesktopPages(desktop);
 }
 
+bool WebView::webGPUAvailable()
+{
+    return BrowserEngine::webGPUAvailable();
+}
+
+bool WebView::webGPU() const
+{
+    auto *engine = BrowserEngine::instance();
+    return engine && engine->webGPU();
+}
+
+void WebView::setWebGPU(bool enabled)
+{
+    if (auto *engine = BrowserEngine::instance())
+        engine->setWebGPU(enabled);
+}
+
+static void applyWebGPU(WebKitSettings *settings, bool enabled)
+{
+    WebKitFeatureList *features = webkit_settings_get_all_features();
+    if (auto *feature = webkit_feature_list_find(features, "WebGPU"))
+        webkit_settings_set_feature_enabled(settings, feature, enabled);
+    webkit_feature_list_unref(features);
+}
+
 void WebView::toggleJavaScript()
 {
     auto *engine = BrowserEngine::instance();
@@ -826,6 +851,8 @@ void WebView::createWebView()
     // Streaming sites pick formats through Media Source and Media Capabilities.
     webkit_settings_set_enable_mediasource(settings, TRUE);
     webkit_settings_set_enable_media_capabilities(settings, TRUE);
+    if (BrowserEngine::webGPUAvailable())
+        applyWebGPU(settings, engine->webGPU());
     // navigator.storage: sites can see their quota (estimate) and ask to
     // keep their data (persist), as games that cache large assets do.
     enableFeatures(settings, {"StorageAPI", "StorageAPIEstimate"});
@@ -861,6 +888,14 @@ void WebView::createWebView()
         wpe_view_focus_in(view);
     connectSignals();
     connect(engine, &BrowserEngine::filterChanged, this, [this] { applyFilter(m_filterHost); });
+    connect(engine, &BrowserEngine::webGPUChanged, this, [this, engine] {
+        Q_EMIT webGPUChanged();
+        if (auto *s = this->settings(); s && BrowserEngine::webGPUAvailable()) {
+            applyWebGPU(s, engine->webGPU());
+            if (!url().isEmpty() && url() != QLatin1String("about:blank"))
+                webkit_web_view_reload(m_webView);
+        }
+    });
     connect(engine, &BrowserEngine::userAgentChanged, this, [this, engine] {
         auto *s = this->settings();
         const QByteArray agent = engine->userAgentForWindow(m_window);
