@@ -12,6 +12,7 @@
 #include <QLockFile>
 #include <QPointer>
 #include <QStandardPaths>
+#include <QTimer>
 
 #include <cerrno>
 #include <cstring>
@@ -20,6 +21,7 @@
 #include <fcntl.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -28,6 +30,26 @@ namespace omaweb {
 namespace {
 
 constexpr qsizetype maxMessage = 64 * 1024;
+// A client that connects but never finishes its request line is dropped.
+constexpr int requestTimeoutMs = 5000;
+
+// The socket's directory must be this user's alone. listen() creates it
+// (0700) or repairs its mode; forward() only checks, so it never talks to a
+// socket in a directory someone else could have placed it in.
+bool privateDirectory(const QString &dir, bool repair)
+{
+    const QByteArray path = QFile::encodeName(dir);
+    if (repair && ::mkdir(path.constData(), 0700) != 0 && errno != EEXIST) {
+        if (errno != ENOENT || !QDir().mkpath(dir))
+            return false;
+    }
+    struct stat st;
+    if (::lstat(path.constData(), &st) != 0 || !S_ISDIR(st.st_mode) || st.st_uid != ::getuid())
+        return false;
+    if ((st.st_mode & 077) == 0)
+        return true;
+    return repair && ::chmod(path.constData(), 0700) == 0;
+}
 
 QByteArray encodeLine(const QJsonObject &object)
 {
@@ -45,11 +67,19 @@ SingleInstance::SingleInstance(const QString &name, QObject *parent)
 
 SingleInstance::~SingleInstance()
 {
-    if (m_server.isListening()) {
-        const QString path = m_server.fullServerName();
-        m_server.close();
-        QLocalServer::removeServer(path);
-    }
+    if (!m_server.isListening())
+        return;
+    const QString path = m_server.fullServerName();
+    m_server.close();
+    // Remove the socket only under the startup lock and only if it is still
+    // the one this primary created: a newer primary may have replaced it.
+    QLockFile lock(path + QLatin1String(".lock"));
+    lock.setStaleLockTime(10000);
+    if (!lock.tryLock(1000))
+        return;
+    struct stat st;
+    if (::lstat(QFile::encodeName(path).constData(), &st) == 0 && st.st_dev == m_socketDevice && st.st_ino == m_socketInode)
+        QFile::remove(path);
 }
 
 QString SingleInstance::socketPath() const
@@ -66,6 +96,8 @@ QString SingleInstance::socketPath() const
 // exists, so a second launch never touches the window system.
 std::optional<SingleInstance::Reply> SingleInstance::forward(const QStringList &arguments, int timeoutMs, const QString &activationToken) const
 {
+    if (!privateDirectory(QFileInfo(socketPath()).absolutePath(), false))
+        return std::nullopt;
     const QByteArray path = QFile::encodeName(socketPath());
     sockaddr_un address{};
     if (path.size() >= qsizetype(sizeof(address.sun_path)))
@@ -142,7 +174,8 @@ bool SingleInstance::listen(Handler handler)
 {
     m_handler = std::move(handler);
     const QString path = socketPath();
-    QDir().mkpath(QFileInfo(path).absolutePath());
+    if (!privateDirectory(QFileInfo(path).absolutePath(), true))
+        return false;
 
     // Two launches at the same moment must not both remove and recreate the
     // socket: decide under a lock.
@@ -161,8 +194,12 @@ bool SingleInstance::listen(Handler handler)
     m_server.setSocketOptions(QLocalServer::UserAccessOption);
     if (!m_server.listen(path))
         return false;
-    if (QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner))
+    struct stat st;
+    if (QFile::setPermissions(path, QFile::ReadOwner | QFile::WriteOwner) && ::lstat(QFile::encodeName(path).constData(), &st) == 0) {
+        m_socketDevice = st.st_dev;
+        m_socketInode = st.st_ino;
         return true;
+    }
     m_server.close();
     return false;
 }
@@ -171,10 +208,17 @@ void SingleInstance::onNewConnection()
 {
     while (QLocalSocket *socket = m_server.nextPendingConnection()) {
         connect(socket, &QLocalSocket::disconnected, socket, &QObject::deleteLater);
+        // Never buffer more than one request may be, and drop a client that
+        // does not finish its request in time.
+        socket->setReadBufferSize(maxMessage + 1);
+        auto *deadline = new QTimer(socket);
+        deadline->setSingleShot(true);
+        connect(deadline, &QTimer::timeout, socket, &QLocalSocket::abort);
+        deadline->start(requestTimeoutMs);
         auto pending = std::make_shared<QByteArray>();
-        connect(socket, &QLocalSocket::readyRead, this, [this, socket, pending] {
+        connect(socket, &QLocalSocket::readyRead, this, [this, socket, pending, deadline] {
             QByteArray &buffer = *pending;
-            buffer += socket->readAll();
+            buffer += socket->read(maxMessage + 1 - buffer.size());
             if (buffer.size() > maxMessage) {
                 socket->abort();
                 return;
@@ -182,6 +226,7 @@ void SingleInstance::onNewConnection()
             const qsizetype newline = buffer.indexOf('\n');
             if (newline < 0)
                 return;
+            deadline->stop();
             const QJsonObject message = QJsonDocument::fromJson(buffer.left(newline)).object();
             // Exactly one request per connection, even while JavaScript is pending.
             disconnect(socket, &QLocalSocket::readyRead, this, nullptr);

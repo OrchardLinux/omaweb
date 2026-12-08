@@ -35,7 +35,8 @@ public:
     ~SingleInstance() override;
 
     // $XDG_RUNTIME_DIR/<name>.socket (a private temporary directory when
-    // XDG_RUNTIME_DIR is unset).
+    // XDG_RUNTIME_DIR is unset). The directory must be this user's alone
+    // (mode 0700): listen() creates or repairs it, forward() refuses others.
     QString socketPath() const;
 
     // Sends arguments (and this launch's XDG activation token, so the
@@ -61,6 +62,9 @@ private:
     QString m_name;
     QLocalServer m_server;
     Handler m_handler;
+    // The socket file this primary created, so that only it removes it.
+    quint64 m_socketDevice = 0;
+    quint64 m_socketInode = 0;
 };
 
 } // namespace omaweb
