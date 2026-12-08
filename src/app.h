@@ -1,6 +1,7 @@
 // The browser process: windows, forwarded command lines, resident mode.
 #pragma once
 
+#include "core/devbuild.h"
 #include "core/options.h"
 #include "core/residentpolicy.h"
 #include "core/singleinstance.h"
@@ -26,8 +27,9 @@ class App : public QObject
     Q_PROPERTY(bool resident READ resident NOTIFY residentChanged)
     Q_PROPERTY(bool appMode READ appMode CONSTANT)
     Q_PROPERTY(QString appTitle READ appTitle CONSTANT)
-    // Tests (CI's pictures): OMAWEB_TEST_COLLAPSE=0..1 holds the phone bar
-    // at that point of its collapse; -1 (unset) leaves it to scrolling.
+    // Tests (CI's pictures, a developer build): OMAWEB_TEST_COLLAPSE=0..1
+    // holds the phone bar at that point of its collapse; -1 (unset) leaves
+    // it to scrolling.
     Q_PROPERTY(double testCollapse READ testCollapse CONSTANT)
 
 public:
@@ -47,7 +49,7 @@ public:
     static double testCollapse()
     {
         bool ok = false;
-        const double value = qEnvironmentVariable("OMAWEB_TEST_COLLAPSE").toDouble(&ok);
+        const double value = OMAWEB_DEV_SWITCH("OMAWEB_TEST_COLLAPSE").toDouble(&ok);
         return ok ? qBound(0.0, value, 1.0) : -1.0;
     }
 

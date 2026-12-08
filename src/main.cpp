@@ -216,8 +216,10 @@ int main(int argc, char **argv)
     if (reply.exitCode)
         return reply.exitCode;
 
-    // Tests (CI's smoke run): OMAWEB_SCREENSHOT=FILE saves the first window
-    // OMAWEB_SCREENSHOT_DELAY seconds (default 10) after start, then quits.
+#ifdef OMAWEB_DEVELOPER_BUILD
+    // Tests (CI's smoke run, a developer build): OMAWEB_SCREENSHOT=FILE saves
+    // the first window OMAWEB_SCREENSHOT_DELAY seconds (default 10) after
+    // start, then quits.
     if (const QString shot = qEnvironmentVariable("OMAWEB_SCREENSHOT"); !shot.isEmpty()) {
         // ... and says whether its desktop entry's icon is found (in
         // hicolor where no icon theme is set, as headless).
@@ -247,6 +249,7 @@ int main(int argc, char **argv)
             QCoreApplication::exit(status);
         });
     }
+#endif
 
     const int status = app.exec();
     if (memoryMonitor) {
