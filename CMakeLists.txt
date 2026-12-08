@@ -34,6 +34,7 @@ add_library(omaweb_core STATIC
     src/core/residentpolicy.cpp src/core/residentpolicy.h
     src/core/singleinstance.cpp src/core/singleinstance.h
     src/core/siteprefs.cpp src/core/siteprefs.h
+    src/core/storagequota.cpp src/core/storagequota.h
 )
 target_include_directories(omaweb_core PUBLIC src)
 target_link_libraries(omaweb_core PUBLIC Qt6::Core Qt6::Network)
@@ -137,7 +138,7 @@ endif()
 if(OMAWEB_BUILD_TESTS)
     enable_testing()
     find_package(Qt6 6.5 REQUIRED COMPONENTS Test)
-    foreach(name address pagehelpers siteprefs filtercache options residentpolicy singleinstance rules)
+    foreach(name address pagehelpers siteprefs filtercache options residentpolicy singleinstance rules storagequota)
         qt_add_executable(tst_${name} tests/tst_${name}.cpp)
         target_link_libraries(tst_${name} PRIVATE omaweb_core Qt6::Test)
         target_compile_definitions(tst_${name} PRIVATE OMAWEB_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")

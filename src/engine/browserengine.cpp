@@ -2,6 +2,7 @@
 
 #include "../core/browsersettings.h"
 #include "../core/devbuild.h"
+#include "../core/storagequota.h"
 #include "webkitfilterstore.h"
 #include "waylandsubsurface.h"
 
@@ -22,7 +23,6 @@
 #include <QScreen>
 #include <QStandardPaths>
 
-#include <sys/statvfs.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -319,39 +319,12 @@ QString BrowserEngine::profileCacheDir() const
     return m_profileSlug.isEmpty() ? base : base + QLatin1String("/apps/") + m_profileSlug;
 }
 
-// Site storage limits, as shares of the data directory's volume. One site
-// may keep up to a quarter of it (WebKit's default is 1 GiB, which a WebGL
-// game's cached assets outgrow). Above half of it in all, WebKit starts
-// evicting site data: that is an eviction threshold, not a reservation.
-// Neither grant may leave less than a tenth of the volume, and at least
-// 1 GiB, free: the shares shrink to the room that is left when the browser
-// starts. Disk, not memory.
-static constexpr double originStorageRatio = 0.25;
-static constexpr double totalStorageRatio = 0.5;
-
-// The largest share of the volume a grant may have without eating into the
-// free-space reserve, or -1 when the volume cannot be read.
-static double storageRoomRatio(const QString &directory)
-{
-    struct statvfs volume;
-    if (statvfs(QFile::encodeName(directory).constData(), &volume) != 0 || !volume.f_blocks)
-        return -1;
-    const double capacity = double(volume.f_blocks) * volume.f_frsize;
-    const double free = double(volume.f_bavail) * volume.f_frsize;
-    const double reserve = qMax(capacity / 10, double(qint64(1) << 30));
-    // A floor of 64 MiB, so a nearly full disk still lets sites keep a
-    // little (0 would turn site storage off altogether).
-    const double room = qMax(free - reserve, double(qint64(64) << 20));
-    return qMin(1.0, room / capacity);
-}
-
-static double storageRatio(const QByteArray &forced, double fallback)
-{
-    bool ok = false;
-    const double ratio = forced.toDouble(&ok);
-    return ok && ratio >= 0 && ratio <= 1 ? ratio : fallback;
-}
-
+// Site storage limits: fixed shares of the data directory's volume, a
+// quarter per site (WebKit's default is 1 GiB, which a WebGL game's cached
+// assets outgrow) and half in all, above which WebKit evicts. They never
+// depend on free space, so a fuller disk never evicts stored data; see
+// storagequota.h. Disk, not memory.
+//
 // Stock WPE 2.54 creates the network session's data manager itself and
 // cannot pass it the ratios: there WebKit keeps its 1 GiB per site. A WPE
 // whose WebKitNetworkSession has the two properties (Orchard's wpewebkit
@@ -361,22 +334,16 @@ static WebKitNetworkSession *createNetworkSession(const QString &data, const QSt
     const QByteArray dataDir = QFile::encodeName(data);
     const QByteArray cacheDir = QFile::encodeName(cache);
     auto *sessionClass = G_OBJECT_CLASS(g_type_class_ref(WEBKIT_TYPE_NETWORK_SESSION));
-    const bool ratios = g_object_class_find_property(sessionClass, "origin-storage-ratio")
+    const bool takesRatios = g_object_class_find_property(sessionClass, "origin-storage-ratio")
         && g_object_class_find_property(sessionClass, "total-storage-ratio");
     g_type_class_unref(sessionClass);
-    if (!ratios)
+    if (!takesRatios)
         return webkit_network_session_new(dataDir.constData(), cacheDir.constData());
-    double origin = originStorageRatio;
-    double total = totalStorageRatio;
-    if (const double room = storageRoomRatio(data); room >= 0) {
-        origin = qMin(origin, room);
-        total = qMin(total, room);
-    }
+    // Developer builds: OMAWEB_ORIGIN_STORAGE_RATIO, OMAWEB_TOTAL_STORAGE_RATIO.
+    const StorageRatios ratios = storageRatios(OMAWEB_DEV_SWITCH("OMAWEB_ORIGIN_STORAGE_RATIO"), OMAWEB_DEV_SWITCH("OMAWEB_TOTAL_STORAGE_RATIO"));
     return WEBKIT_NETWORK_SESSION(g_object_new(WEBKIT_TYPE_NETWORK_SESSION,
         "data-directory", dataDir.constData(), "cache-directory", cacheDir.constData(),
-        // Developer builds: OMAWEB_ORIGIN_STORAGE_RATIO, OMAWEB_TOTAL_STORAGE_RATIO.
-        "origin-storage-ratio", storageRatio(OMAWEB_DEV_SWITCH("OMAWEB_ORIGIN_STORAGE_RATIO"), origin),
-        "total-storage-ratio", storageRatio(OMAWEB_DEV_SWITCH("OMAWEB_TOTAL_STORAGE_RATIO"), total), nullptr));
+        "origin-storage-ratio", ratios.origin, "total-storage-ratio", ratios.total, nullptr));
 }
 
 // Cookies keep logins: the data directory is the user's alone (0700), and
