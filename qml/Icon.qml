@@ -19,7 +19,8 @@ Item {
         height: 24
         scale: icon.size / 24
         transformOrigin: Item.TopLeft
-        preferredRendererType: Shape.CurveRenderer
+        preferredRendererType: Shape.GeometryRenderer
+        antialiasing: true
 
         ShapePath {
             strokeColor: icon.color
