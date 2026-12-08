@@ -6,6 +6,20 @@
 
 namespace omaweb {
 
+QString Options::appSlug() const
+{
+    QString slug;
+    for (const QChar c : appId) {
+        if (c.isLetterOrNumber() || c == QLatin1Char('-') || c == QLatin1Char('_') || c == QLatin1Char('.'))
+            slug.append(c.toLower());
+        else if (!slug.isEmpty() && slug.back() != QLatin1Char('-'))
+            slug.append(QLatin1Char('-'));
+    }
+    while (slug.endsWith(QLatin1Char('-')))
+        slug.chop(1);
+    return slug;
+}
+
 std::optional<double> parseTrimMinutes(const QString &text)
 {
     bool ok = false;
@@ -41,6 +55,42 @@ std::optional<Options> parseOptions(const QStringList &arguments, QString *error
             options.ping = true;
         } else if (arg == QLatin1String("--quit")) {
             options.quit = true;
+        } else if (arg == QLatin1String("--app")) {
+            options.appMode = true;
+        } else if (arg.startsWith(QLatin1String("--app="))) {
+            options.appMode = true;
+            const QString url = arg.section(QLatin1Char('='), 1);
+            if (!url.isEmpty())
+                options.targets.append(url);
+        } else if (arg == QLatin1String("--app-id") || arg.startsWith(QLatin1String("--app-id="))) {
+            QString value;
+            if (arg.contains(QLatin1Char('=')))
+                value = arg.section(QLatin1Char('='), 1);
+            else if (i + 1 < arguments.size())
+                value = arguments.at(++i);
+            else {
+                if (error)
+                    *error = QStringLiteral("--app-id needs a value");
+                return std::nullopt;
+            }
+            options.appId = value.trimmed();
+            if (options.appSlug().isEmpty()) {
+                if (error)
+                    *error = QStringLiteral("--app-id: invalid identifier: %1").arg(value);
+                return std::nullopt;
+            }
+        } else if (arg == QLatin1String("--title") || arg.startsWith(QLatin1String("--title="))) {
+            QString value;
+            if (arg.contains(QLatin1Char('=')))
+                value = arg.section(QLatin1Char('='), 1);
+            else if (i + 1 < arguments.size())
+                value = arguments.at(++i);
+            else {
+                if (error)
+                    *error = QStringLiteral("--title needs a value");
+                return std::nullopt;
+            }
+            options.title = value.trimmed();
         } else if (arg == QLatin1String("--idle-trim-minutes") || arg.startsWith(QLatin1String("--idle-trim-minutes="))) {
             QString value;
             if (arg.contains(QLatin1Char('=')))
@@ -64,6 +114,11 @@ std::optional<Options> parseOptions(const QStringList &arguments, QString *error
             return std::nullopt;
         }
     }
+    if (!options.help && options.appMode && options.appSlug().isEmpty()) {
+        if (error)
+            *error = QStringLiteral("--app requires --app-id");
+        return std::nullopt;
+    }
     return options;
 }
 
@@ -78,6 +133,9 @@ QString usageText()
         "  --hidden                 Start hidden (implies --resident)\n"
         "  --idle-trim-minutes N    Stop the hidden page process after N minutes (0=off, default 5)\n"
         "  --new-window             Open a new window in the running instance\n"
+        "  --app [URL]              Run as a chromeless web app (requires --app-id)\n"
+        "  --app-id ID              Desktop/profile id for an isolated web app instance\n"
+        "  --title NAME             Window display name (default: Omaweb)\n"
         "  --ping                   Exit 0 when a primary instance is ready, 1 otherwise\n"
         "  --quit                   Stop a running instance\n");
 }

@@ -23,7 +23,7 @@ class BrowserEngine : public QObject
     Q_OBJECT
 public:
     static BrowserEngine *instance();
-    explicit BrowserEngine(QObject *parent = nullptr);
+    explicit BrowserEngine(const QString &profileSlug = {}, QObject *parent = nullptr);
     ~BrowserEngine() override;
 
     // Creates what does not need a window: the network session, the web
@@ -59,8 +59,11 @@ Q_SIGNALS:
     void filterChanged();
 
 private:
+    QString profileDataDir() const;
+    QString profileCacheDir() const;
     void startFilter();
 
+    QString m_profileSlug;
     WPEDisplay *m_display = nullptr;
     RenderMode m_mode = RenderMode::Software;
     WebKitWebContext *m_context = nullptr;

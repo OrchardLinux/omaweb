@@ -168,6 +168,10 @@ void App::openInMain(const QString &uri)
     WebView *view = viewOf(window);
     if (!view)
         return;
+    // In --app mode, re-launching an already-loaded app brings it to the front
+    // without losing the user's place (unless it was trimmed while hidden).
+    if (m_appMode && !view->trimmed() && !view->url().isEmpty() && view->url() != QLatin1String("about:blank"))
+        return;
     // An empty window opens with the address field focused. Omaweb only
     // focuses it; Omarchy A's keyboard service decides to show the
     // on-screen keyboard for a focused text field.
@@ -175,7 +179,7 @@ void App::openInMain(const QString &uri)
         view->load(uri);
     else if (view->trimmed())
         view->restore();
-    else if (view->url().isEmpty() || view->url() == QLatin1String("about:blank"))
+    else if (!m_appMode && (view->url().isEmpty() || view->url() == QLatin1String("about:blank")))
         QMetaObject::invokeMethod(window, "focusAddress");
 }
 

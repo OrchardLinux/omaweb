@@ -23,8 +23,9 @@ BrowserEngine *BrowserEngine::instance()
     return s_instance;
 }
 
-BrowserEngine::BrowserEngine(QObject *parent)
+BrowserEngine::BrowserEngine(const QString &profileSlug, QObject *parent)
     : QObject(parent)
+    , m_profileSlug(profileSlug)
 {
     Q_ASSERT(!s_instance);
     s_instance = this;
@@ -135,6 +136,18 @@ bool BrowserEngine::ensureDisplay(QQuickWindow *window, QString *error)
     return true;
 }
 
+QString BrowserEngine::profileDataDir() const
+{
+    const QString base = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QLatin1String("/omaweb");
+    return m_profileSlug.isEmpty() ? base : base + QLatin1String("/apps/") + m_profileSlug;
+}
+
+QString BrowserEngine::profileCacheDir() const
+{
+    const QString base = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + QLatin1String("/omaweb");
+    return m_profileSlug.isEmpty() ? base : base + QLatin1String("/apps/") + m_profileSlug;
+}
+
 void BrowserEngine::prepare()
 {
     if (m_session)
@@ -143,8 +156,8 @@ void BrowserEngine::prepare()
     // the WPEDisplay class exists (WPEUtilities.cpp, isUsingWPEPlatformAPI);
     // make sure it does before anything of WebKit's starts.
     g_type_class_unref(g_type_class_ref(WPE_TYPE_DISPLAY));
-    const QString data = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QLatin1String("/omaweb");
-    const QString cache = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + QLatin1String("/omaweb");
+    const QString data = profileDataDir();
+    const QString cache = profileCacheDir();
     QDir().mkpath(data);
     QDir().mkpath(cache);
     m_session = webkit_network_session_new(QFile::encodeName(data).constData(), QFile::encodeName(cache).constData());
@@ -156,7 +169,7 @@ void BrowserEngine::prepare()
 
 void BrowserEngine::startFilter()
 {
-    const QString cache = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + QLatin1String("/omaweb/filters");
+    const QString cache = profileCacheDir() + QLatin1String("/filters");
     m_filterStore = std::make_unique<WebKitFilterStore>(cache);
     m_filter = std::make_unique<FilterCache>(m_filterStore.get(), dataDir(), configDir() + QLatin1String("/filter-allowlist"));
     connect(m_filter.get(), &FilterCache::finished, this, [this](FilterCache::Status status) {

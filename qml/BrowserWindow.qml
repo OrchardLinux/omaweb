@@ -46,7 +46,7 @@ Window {
     width: 414
     height: 872
     visible: false
-    title: webPage.title !== "" ? webPage.title : "Omaweb"
+    title: webPage.title !== "" ? webPage.title : OmawebApp.appTitle
     color: Theme.bg
 
     onClosing: (close) => {
@@ -63,11 +63,12 @@ Window {
         id: webPage
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.top: window.phone ? parent.top : bar.bottom
+        anchors.top: (window.phone || OmawebApp.appMode) ? parent.top : bar.bottom
         anchors.bottom: parent.bottom
         // On phones the bar floats; the page always keeps the strip's height
         // free at the bottom (or the whole bar before there is a page).
-        anchors.bottomMargin: window.phone ? (bar.started ? bar.stripHeight : bar.height) : 0
+        // In --app mode the browser bar is hidden and the page fills the window.
+        anchors.bottomMargin: OmawebApp.appMode ? 0 : (window.phone ? (bar.started ? bar.stripHeight : bar.height) : 0)
         focus: true
         // Before the first page: the plain window.
         opacity: url === "" || url === "about:blank" ? 0 : 1
@@ -81,6 +82,7 @@ Window {
 
     BrowserBar {
         id: bar
+        visible: !OmawebApp.appMode
         anchors.left: parent.left
         anchors.right: parent.right
         anchors.top: window.phone ? undefined : parent.top
