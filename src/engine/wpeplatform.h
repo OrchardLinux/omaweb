@@ -23,9 +23,16 @@
 
 #include <QString>
 
+#include <optional>
+
+class QScreen;
+
 namespace omaweb {
 
+class WaylandDisplay;
+
 enum class RenderMode {
+    WaylandSubsurface, // WPE renders DMA-BUFs, Qt paints the chrome in software
     OpenGL,   // Qt Quick renders with OpenGL ES: frames arrive as DMA-BUFs
     Software, // Qt Quick's software renderer: frames arrive in shared memory
 };
@@ -59,10 +66,17 @@ public:
 // DRM device behind it is looked up with EGL_EXT_device_query. In Software
 // mode eglDisplay is ignored and the display has no EGL and no DRM device.
 // Returns nullptr and sets error when the display cannot be used.
-WPEDisplay *createDisplay(RenderMode mode, void *eglDisplay, QString *error);
+WPEDisplay *createDisplay(RenderMode mode, void *eglDisplay, WaylandDisplay *, QString *error);
 
 // Queue the producer fence on the current render context before sampling.
-bool waitForRenderingFence(WPEBuffer *buffer);
+bool waitForRenderingFence(WPEBuffer *buffer, bool allowEglWait = true);
+
+// Balance frame requests with their Wayland timestamp, or nullopt if cancelled.
+// Frame callbacks pace WebKit, tracked per view (any distinct pointer).
+void screenFrameRequested(WPEDisplay *, const void *view);
+void screenFrameFinished(WPEDisplay *, const void *view, std::optional<uint32_t> timestamp);
+// The window moved to another screen, or its screen changed (rotation, mode).
+void updateScreen(WPEDisplay *, const QScreen &);
 
 // A native fence for the GPU work submitted so far on the current context
 // (the frame that sampled WebKit's buffers), or -1 without fence support.

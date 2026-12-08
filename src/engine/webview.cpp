@@ -1,4 +1,5 @@
 #include "webview.h"
+#include "waylandsubsurface.h"
 
 #include "../core/address.h"
 #include "../core/devbuild.h"
@@ -23,6 +24,7 @@
 #include <QUrl>
 #include <QInputMethod>
 #include <QOpenGLContext>
+#include <QScreen>
 #include <QOpenGLFunctions>
 #include <QPainter>
 #include <QQuickWindow>
@@ -389,6 +391,9 @@ WebView::WebView(QQuickItem *parent)
     setAcceptedMouseButtons(Qt::AllButtons);
     setAcceptHoverEvents(true);
     setAcceptTouchEvents(true);
+    connect(this, &QQuickItem::opacityChanged, this, &WebView::updateSurfaceMapping);
+    connect(this, &WebView::errorChanged, this, &WebView::updateSurfaceMapping);
+    connect(this, &WebView::trimmedChanged, this, &WebView::updateSurfaceMapping);
     m_longPressTimer.setSingleShot(true);
     m_longPressTimer.setInterval(500);
     connect(&m_longPressTimer, &QTimer::timeout, this, &WebView::longPress);
@@ -610,6 +615,7 @@ void WebView::itemChange(ItemChange change, const ItemChangeData &value)
     case ItemDevicePixelRatioHasChanged:
         if (auto *view = wpeView(); view && m_window)
             setViewScale(view, m_window->effectiveDevicePixelRatio());
+        updateSurfaceGeometry();
         break;
     default:
         break;
@@ -618,12 +624,19 @@ void WebView::itemChange(ItemChange change, const ItemChangeData &value)
 
 void WebView::attachToWindow(QQuickWindow *window)
 {
-    if (!window || window == m_window || !isComponentComplete())
+    if (window == m_window || !isComponentComplete())
         return;
     if (m_window)
         disconnect(m_window, nullptr, this, nullptr);
     m_window = window;
+    if (m_subsurface)
+        m_subsurface->setWindow(window);
+    updateMapped();
+    if (!window)
+        return;
     connect(window, &QWindow::windowStateChanged, this, &WebView::updateFullscreenState);
+    connect(window, &QWindow::screenChanged, this, &WebView::followScreen);
+    followScreen();
     connect(window, &QQuickWindow::frameSwapped, this, [this] {
         if (m_ackQueued.fetchAndStoreOrdered(0))
             frameShown();
@@ -703,7 +716,7 @@ static qint64 webProcessPid()
 QJsonObject WebView::infoSnapshot() const
 {
     return {{"url", url()}, {"title", title()}, {"loading", loading()}, {"progress", progress()},
-            {"renderPath", renderPath()}, {"renderProblem", renderProblem()}, {"ready", ready()},
+            {"renderPath", renderPath()}, {"waylandSubsurface", m_subsurfaceActive}, {"renderProblem", renderProblem()}, {"ready", ready()},
             {"webProcessPid", m_webView && !trimmed() ? webProcessPid() : 0}};
 }
 
@@ -880,6 +893,13 @@ void WebView::createWebView()
 
     WPEView *view = wpeView();
     setViewSink(view, this);
+    if (auto *display = engine->wayland()) {
+        m_subsurface = std::make_unique<WaylandSubsurface>(*display, view);
+        m_subsurface->setAbove(m_aboveChrome);
+        m_subsurface->setWindow(m_window);
+        updateSurfaceGeometry();
+    }
+    followScreen();
     updateFullscreenState();
     setViewScale(view, m_window->effectiveDevicePixelRatio());
     updateSize();
@@ -930,6 +950,7 @@ void WebView::destroyWebView()
     g_signal_handlers_disconnect_by_data(m_webView, this);
     g_signal_handlers_disconnect_by_data(webkit_web_view_get_back_forward_list(m_webView), this);
     WPEView *view = wpeView();
+    m_subsurface.reset();
     setViewSink(view, nullptr);
     for (WPEBuffer **buffer : {&m_pending, &m_inFlight, &m_committed}) {
         if (*buffer) {
@@ -1102,6 +1123,7 @@ void WebView::applyFilter(const QString &host)
 void WebView::geometryChange(const QRectF &newGeometry, const QRectF &oldGeometry)
 {
     QQuickItem::geometryChange(newGeometry, oldGeometry);
+    updateSurfaceGeometry();
     if (newGeometry.size() != oldGeometry.size())
         updateSize();
 }
@@ -1123,6 +1145,29 @@ void WebView::redrawPausedVideos()
         "   video.currentTime = video.currentTime;"
         "}));";
     webkit_web_view_evaluate_javascript(m_webView, script, -1, "omaweb", nullptr, nullptr, nullptr, nullptr);
+}
+
+// WebKit's screen follows the window's: the screen it is on now, and that
+// screen's size, scale and refresh rate as they change (a rotation).
+void WebView::followScreen()
+{
+    for (const auto &connection : std::as_const(m_screenConnections))
+        disconnect(connection);
+    m_screenConnections.clear();
+    QScreen *screen = m_window ? m_window->screen() : nullptr;
+    if (!screen)
+        return;
+    auto update = [this] {
+        auto *engine = BrowserEngine::instance();
+        if (engine && engine->display() && m_window && m_window->screen())
+            updateScreen(engine->display(), *m_window->screen());
+    };
+    m_screenConnections << connect(screen, &QScreen::geometryChanged, this, update)
+                        << connect(screen, &QScreen::refreshRateChanged, this, update)
+                        << connect(screen, &QScreen::physicalSizeChanged, this, update)
+                        << connect(screen, &QScreen::logicalDotsPerInchChanged, this, update)
+                        << connect(screen, &QScreen::orientationChanged, this, update);
+    update();
 }
 
 void WebView::setPageFullscreen(bool full)
@@ -1171,6 +1216,37 @@ void WebView::updateFullscreenState()
     const bool full = m_window->windowStates() & Qt::WindowFullScreen;
     wpe_toplevel_state_changed(top, static_cast<WPEToplevelState>(
         full ? state | WPE_TOPLEVEL_STATE_FULLSCREEN : state & ~WPE_TOPLEVEL_STATE_FULLSCREEN));
+    updateSurfaceGeometry();
+}
+
+void WebView::updateSurfaceGeometry()
+{
+    if (m_subsurface)
+        m_subsurface->setGeometry(mapRectToScene(boundingRect()));
+}
+
+void WebView::updateSurfaceMapping()
+{
+    if (m_subsurface)
+        m_subsurface->setMapped(m_mapped && opacity() > 0 && m_errorKind.isEmpty() && !m_trimmed);
+}
+
+void WebView::setAboveChrome(bool above)
+{
+    if (m_aboveChrome == above)
+        return;
+    m_aboveChrome = above;
+    if (m_subsurface)
+        m_subsurface->setAbove(above);
+    Q_EMIT aboveChromeChanged();
+}
+
+void WebView::setSubsurfaceActive(bool active)
+{
+    if (m_subsurfaceActive != active) {
+        m_subsurfaceActive = active;
+        Q_EMIT subsurfaceActiveChanged();
+    }
 }
 
 void WebView::updateSize()
@@ -1201,6 +1277,7 @@ void WebView::updateMapped()
     if (want == m_mapped)
         return;
     m_mapped = want;
+    updateSurfaceMapping();
     if (!view)
         return;
     if (want) {
@@ -1232,6 +1309,29 @@ bool WebView::renderBuffer(WPEBuffer *buffer, const WPERectangle *damage, guint 
         wpe_view_buffer_released(view, buffer);
         return true;
     }
+    if (m_subsurface && WPE_IS_BUFFER_DMA_BUF(buffer)) {
+        auto *dma = WPE_BUFFER_DMA_BUF(buffer);
+        const auto format = wpe_buffer_dma_buf_get_format(dma);
+        const bool opaque = format == formatXRGB8888 || format == formatXBGR8888 || (m_allowOpaque && viewIsOpaque(view));
+        // On a failure nothing was submitted or acknowledged: the frame goes
+        // the Qt way below, after the subsurface is cleared.
+        if (m_subsurface->present(dma, damage, nDamage, opaque) != WaylandSubsurface::Present::Failed) {
+            if (m_committed) {
+                // Switching from SHM: remove the old Qt node on this transition.
+                m_discardFrameNode = true;
+                wpe_view_buffer_released(view, m_committed);
+                g_clear_object(&m_committed);
+                update();
+            }
+            setSubsurfaceActive(true);
+            setRenderPath(QStringLiteral("gpu-dmabuf"));
+            return true;
+        }
+    }
+    if (m_subsurfaceActive) {
+        m_subsurface->clear();
+        setSubsurfaceActive(false);
+    }
     // WebKit sends the next frame only after buffer-rendered, so at most
     // one frame waits; should a newer one come anyway, the older is dropped.
     // A dropped frame's damage stays: the newer frame is drawn over what
@@ -1243,7 +1343,7 @@ bool WebView::renderBuffer(WPEBuffer *buffer, const WPERectangle *damage, guint 
     }
     m_pending = WPE_BUFFER(g_object_ref(buffer));
 
-    if (BrowserEngine::instance()->mode() == RenderMode::Software) {
+    if (BrowserEngine::instance()->mode() != RenderMode::OpenGL) {
         const int bufferWidth = wpe_buffer_get_width(buffer);
         const double scale = width() > 0 ? bufferWidth / width() : 1.0;
         QRegion frameDamage;
@@ -1276,6 +1376,10 @@ bool WebView::renderBuffer(WPEBuffer *buffer, const WPERectangle *damage, guint 
 
 void WebView::releaseFrameBuffers()
 {
+    if (m_subsurface) {
+        m_subsurface->clear();
+        setSubsurfaceActive(false);
+    }
     // Detach every slot before notifying WPE. Each slot owns a reference,
     // but the same buffer needs only one release notification.
     WPEBuffer *buffers[] = {std::exchange(m_pending, nullptr), std::exchange(m_inFlight, nullptr),
@@ -1439,7 +1543,7 @@ QSGNode *WebView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
         } else if (source) {
             // Mixed: a GPU buffer read back for the software renderer.
             GError *error = nullptr;
-            GBytes *pixels = wpe_buffer_import_to_pixels(source, &error);
+            GBytes *pixels = waitForRenderingFence(source, false) ? wpe_buffer_import_to_pixels(source, &error) : nullptr;
             if (pixels) {
                 gsize size = 0;
                 const auto *data = static_cast<const uchar *>(g_bytes_get_data(pixels, &size));

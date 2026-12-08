@@ -47,7 +47,13 @@ Window {
     height: 872
     visible: false
     title: webPage.title !== "" ? webPage.title : OmawebApp.appTitle
-    color: Theme.bg
+    color: OmawebApp.subsurfacesEnabled ? "transparent" : Theme.bg
+
+    Rectangle {
+        anchors.fill: parent
+        color: Theme.bg
+        visible: OmawebApp.subsurfacesEnabled && (!webPage.subsurfaceActive || webPage.opacity === 0 || webPage.errorKind !== "")
+    }
 
     onClosing: (close) => {
         if (OmawebApp.hideOnClose(window)) {
@@ -69,6 +75,9 @@ Window {
         // free at the bottom (or the whole bar before there is a page).
         // In --app mode the browser bar is hidden and the page fills the window.
         anchors.bottomMargin: (OmawebApp.appMode || pageFullscreen) ? 0 : (window.phone ? (bar.started ? bar.stripHeight : bar.height) : 0)
+        // labwc can scan out a full-output topmost DMA-BUF. Put the page
+        // back below Qt before a popup or download row needs to cover it.
+        aboveChrome: pageFullscreen && !popupLoader.popupOpen && !fullscreenExit.shown && downloadState === "" && errorKind === ""
         focus: true
         // Before the first page: the plain window.
         opacity: url === "" || url === "about:blank" ? 0 : 1

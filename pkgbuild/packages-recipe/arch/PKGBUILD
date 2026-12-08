@@ -13,7 +13,7 @@ arch=('aarch64' 'armv7h')
 url='https://github.com/OrchardLinux/omaweb'
 license=('MIT' 'CC-BY-3.0')
 # wpewebkit brings wpe-platform-2.0, EGL (mesa/libglvnd) and GLib.
-depends=('qt6-base' 'qt6-declarative' 'qt6-svg' 'wpewebkit' 'hicolor-icon-theme')
+depends=('qt6-base' 'qt6-declarative' 'qt6-svg' 'wpewebkit' 'wayland' 'libdrm' 'hicolor-icon-theme')
 # Video is optional: the plugins and ffmpeg weigh tens of MB. A page whose
 # media needs them says which to install.
 optdepends=(
@@ -23,14 +23,14 @@ optdepends=(
     'gst-libav: software decoders (H.264, AAC and others)'
     'gst-plugin-pipewire: native PipeWire audio output'
 )
-makedepends=('cmake' 'ninja' 'pkgconf')
+makedepends=('cmake' 'ninja' 'pkgconf' 'wayland-protocols')
 source=("omaweb-${_commit}.tar.gz::${url}/archive/${_commit}.tar.gz")
 sha256sums=('SHA256')
 
 build() {
     cmake -S "omaweb-${_commit}" -B build -G Ninja \
         -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
-        -DOMAWEB_DEVELOPER_BUILD=OFF
+        -DOMAWEB_DEVELOPER_BUILD=OFF -DOMAWEB_WAYLAND_SUBSURFACE=OFF
     cmake --build build
 }
 

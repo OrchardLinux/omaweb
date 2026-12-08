@@ -27,6 +27,7 @@ class App : public QObject
     Q_PROPERTY(bool resident READ resident NOTIFY residentChanged)
     Q_PROPERTY(bool appMode READ appMode CONSTANT)
     Q_PROPERTY(QString appTitle READ appTitle CONSTANT)
+    Q_PROPERTY(bool subsurfacesEnabled READ subsurfacesEnabled CONSTANT)
     Q_PROPERTY(bool eagerPopups READ eagerPopups CONSTANT)
     Q_PROPERTY(bool barLayer READ barLayer CONSTANT)
     // Tests (CI's pictures, a developer build): OMAWEB_TEST_COLLAPSE=0..1
@@ -48,6 +49,7 @@ public:
         if (!title.isEmpty())
             m_appTitle = title;
     }
+    bool subsurfacesEnabled() const;
     static bool eagerPopups() { return OMAWEB_DEV_SWITCH("OMAWEB_EAGER_POPUPS") == "1"; }
     static bool barLayer()
     {

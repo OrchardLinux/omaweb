@@ -23,12 +23,14 @@
 
 #include <functional>
 #include <optional>
+#include <memory>
 
 class QSGTexture;
 
 namespace omaweb {
 
 class BufferTileNode;
+class WaylandSubsurface;
 
 class WebView : public QQuickItem, public ViewSink
 {
@@ -54,6 +56,8 @@ class WebView : public QQuickItem, public ViewSink
     // How frames reach the screen: "gpu-dmabuf", "software-shm",
     // "mixed-shm-on-gpu", "mixed-dmabuf-on-software", or "none" before the
     // first frame. "mixed" means a copy per frame; renderProblem says why.
+    Q_PROPERTY(bool aboveChrome READ aboveChrome WRITE setAboveChrome NOTIFY aboveChromeChanged)
+    Q_PROPERTY(bool subsurfaceActive READ subsurfaceActive NOTIFY subsurfaceActiveChanged)
     // A page element (a video) is fullscreen: the window hides the bar.
     Q_PROPERTY(bool pageFullscreen READ pageFullscreen NOTIFY pageFullscreenChanged)
     Q_PROPERTY(QString renderPath READ renderPath NOTIFY renderPathChanged)
@@ -112,6 +116,9 @@ public:
     static bool webGPUAvailable();
     bool webGPU() const;
     bool filterActive() const { return m_filterAttached; }
+    bool aboveChrome() const { return m_aboveChrome; }
+    void setAboveChrome(bool);
+    bool subsurfaceActive() const { return m_subsurfaceActive; }
     bool pageFullscreen() const { return m_pageFullscreen; }
     QString renderPath() const { return m_renderPath; }
     QString renderProblem() const { return m_renderProblem; }
@@ -194,6 +201,8 @@ Q_SIGNALS:
     void webGPUChanged();
     void filterActiveChanged();
     void renderPathChanged();
+    void aboveChromeChanged();
+    void subsurfaceActiveChanged();
     void pageFullscreenChanged();
     void trimmedChanged();
     void readyChanged();
@@ -267,9 +276,13 @@ private:
 
     void updateMapped();
     void reloadForNewSettings();
+    void updateSurfaceMapping();
+    void updateSurfaceGeometry();
     void updateFullscreenState();
+    void followScreen();
     void setPageFullscreen(bool full);
     void redrawPausedVideos();
+    void setSubsurfaceActive(bool);
     void updateSize();
     void applyPageCache();
     void applyFilter(const QString &host);
@@ -314,12 +327,16 @@ private:
     bool m_filterAttached = false;
     bool m_filterSuspended = false;
     QString m_filterHost;
-    bool m_mapped = false;
     bool m_reloadWhenShown = false;
     WebKitUserScript *m_mediaWatch = nullptr;
+    std::unique_ptr<WaylandSubsurface> m_subsurface;
+    bool m_subsurfaceActive = false;
+    bool m_aboveChrome = false;
     bool m_pageFullscreen = false;
+    QList<QMetaObject::Connection> m_screenConnections;
     bool m_escapeTaken = false;
     Qt::WindowStates m_beforeFullscreen = Qt::WindowNoState;
+    bool m_mapped = false;
     bool m_pageCacheDefault = true;
 
     // Frames. GUI thread: m_pending (WebKit's newest frame, not yet in the

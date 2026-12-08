@@ -1,4 +1,5 @@
 #include "wpeplatform.h"
+#include "waylandsubsurface.h"
 
 #include "../core/devbuild.h"
 
@@ -17,9 +18,17 @@
 #include <QOpenGLFunctions>
 #include <QByteArray>
 #include <QList>
+#include <QGuiApplication>
+#include <QScreen>
 #include <QStringView>
 
+#include <chrono>
+#include <condition_variable>
+#include <algorithm>
 #include <cstring>
+#include <map>
+#include <mutex>
+#include <thread>
 
 #ifndef EGL_DRM_RENDER_NODE_FILE_EXT
 #define EGL_DRM_RENDER_NODE_FILE_EXT 0x3377
@@ -27,6 +36,173 @@
 
 using omaweb::RenderMode;
 using omaweb::ViewSink;
+
+// WPE's DisplayLink invokes its clients on a secondary thread. A frame
+// callback supplies the phase. While an active observer has no outstanding
+// frame (e.g. rAF on a static page), keep ticking at the screen's rate.
+class ScreenClock {
+public:
+    ScreenClock(WPEScreenSyncObserver *observer, int milliHz)
+        : observer(observer), period(1000000000000LL / milliHz), worker([this] { run(); }) {}
+
+    ~ScreenClock()
+    {
+        {
+            std::lock_guard lock(mutex);
+            stopping = true;
+        }
+        changed.notify_one();
+        worker.join();
+    }
+
+    void setActive(bool value)
+    {
+        std::lock_guard lock(mutex);
+        active = value;
+        tick = false;
+        deadline = Clock::now() + period;
+        changed.notify_one();
+    }
+
+    void setPeriod(int milliHz)
+    {
+        std::lock_guard lock(mutex);
+        period = std::chrono::nanoseconds(1000000000000LL / milliHz);
+        changed.notify_one();
+    }
+
+    // Each view's frame callback is tracked on its own. A view whose
+    // callback stalls (a hidden or occluded surface the compositor stops
+    // painting) holds the clock back for four periods at most, never the
+    // other views for good.
+    void requested(const void *view)
+    {
+        std::lock_guard lock(mutex);
+        pending[view] = Clock::now();
+        if (active)
+            changed.notify_one();
+    }
+
+    void finished(const void *view, std::optional<uint32_t> timestamp)
+    {
+        std::lock_guard lock(mutex);
+        pending.erase(view);
+        if (!active)
+            return;
+        if (timestamp && timestamp != lastFrame) {
+            lastFrame = timestamp;
+            tick = true;
+        }
+        deadline = Clock::now() + period;
+        changed.notify_one();
+    }
+
+private:
+    using Clock = std::chrono::steady_clock;
+    void run()
+    {
+        std::unique_lock lock(mutex);
+        while (!stopping) {
+            if (!active) {
+                changed.wait(lock);
+                continue;
+            }
+            if (!pending.empty() && !tick) {
+                auto oldest = Clock::time_point::max();
+                for (const auto &entry : pending)
+                    oldest = std::min(oldest, entry.second);
+                if (Clock::now() < oldest + 4 * period) {
+                    changed.wait_until(lock, oldest + 4 * period);
+                    continue;
+                }
+                pending.clear(); // stalled callbacks: tick at the screen's rate
+            }
+            if (!tick && Clock::now() < deadline) {
+                changed.wait_until(lock, deadline);
+                continue;
+            }
+            tick = false;
+            deadline = Clock::now() + period;
+            lock.unlock();
+            WPE_SCREEN_SYNC_OBSERVER_GET_CLASS(observer)->sync(observer);
+            lock.lock();
+        }
+    }
+
+    WPEScreenSyncObserver *observer;
+    std::chrono::nanoseconds period;
+    std::mutex mutex;
+    std::condition_variable changed;
+    Clock::time_point deadline;
+    std::optional<uint32_t> lastFrame;
+    std::map<const void *, Clock::time_point> pending;
+    bool stopping = false;
+    bool active = false;
+    bool tick = false;
+    std::thread worker;
+};
+
+struct OmawebScreenSyncObserver {
+    WPEScreenSyncObserver parent_instance;
+    ScreenClock *clock;
+};
+struct OmawebScreenSyncObserverClass { WPEScreenSyncObserverClass parent_class; };
+G_DEFINE_TYPE(OmawebScreenSyncObserver, omaweb_screen_sync_observer, WPE_TYPE_SCREEN_SYNC_OBSERVER)
+static void omaweb_screen_sync_observer_init(OmawebScreenSyncObserver *) {}
+static void omaweb_screen_sync_observer_class_init(OmawebScreenSyncObserverClass *klass)
+{
+    WPE_SCREEN_SYNC_OBSERVER_CLASS(klass)->start = [](WPEScreenSyncObserver *observer) {
+        reinterpret_cast<OmawebScreenSyncObserver *>(observer)->clock->setActive(true);
+    };
+    WPE_SCREEN_SYNC_OBSERVER_CLASS(klass)->stop = [](WPEScreenSyncObserver *observer) {
+        reinterpret_cast<OmawebScreenSyncObserver *>(observer)->clock->setActive(false);
+    };
+    G_OBJECT_CLASS(klass)->finalize = [](GObject *object) {
+        delete reinterpret_cast<OmawebScreenSyncObserver *>(object)->clock;
+        G_OBJECT_CLASS(omaweb_screen_sync_observer_parent_class)->finalize(object);
+    };
+}
+
+struct OmawebScreen {
+    WPEScreen parent_instance;
+    OmawebScreenSyncObserver *observer;
+};
+struct OmawebScreenClass { WPEScreenClass parent_class; };
+G_DEFINE_TYPE(OmawebScreen, omaweb_screen, WPE_TYPE_SCREEN)
+static void omaweb_screen_init(OmawebScreen *) {}
+static void omaweb_screen_class_init(OmawebScreenClass *klass)
+{
+    WPE_SCREEN_CLASS(klass)->get_sync_observer = [](WPEScreen *screen) {
+        return WPE_SCREEN_SYNC_OBSERVER(reinterpret_cast<OmawebScreen *>(screen)->observer);
+    };
+    G_OBJECT_CLASS(klass)->finalize = [](GObject *object) {
+        g_clear_object(&reinterpret_cast<OmawebScreen *>(object)->observer);
+        G_OBJECT_CLASS(omaweb_screen_parent_class)->finalize(object);
+    };
+}
+
+static int milliHzOf(const QScreen &output)
+{
+    return output.refreshRate() >= 1 ? qRound(output.refreshRate() * 1000) : 60000;
+}
+
+static void describeScreen(OmawebScreen *screen, const QScreen &output)
+{
+    auto *wpe = WPE_SCREEN(screen);
+    wpe_screen_set_refresh_rate(wpe, milliHzOf(output));
+    wpe_screen_set_size(wpe, output.size().width(), output.size().height());
+    wpe_screen_set_scale(wpe, output.devicePixelRatio());
+    wpe_screen_set_physical_size(wpe, qRound(output.physicalSize().width()), qRound(output.physicalSize().height()));
+}
+
+static OmawebScreen *createScreen(const QScreen &output)
+{
+    auto *screen = reinterpret_cast<OmawebScreen *>(g_object_new(omaweb_screen_get_type(), "id", 1u, nullptr));
+    screen->observer = reinterpret_cast<OmawebScreenSyncObserver *>(g_object_new(omaweb_screen_sync_observer_get_type(), nullptr));
+    screen->observer->clock = new ScreenClock(WPE_SCREEN_SYNC_OBSERVER(screen->observer), milliHzOf(output));
+    describeScreen(screen, output);
+    return screen;
+}
 
 // ---------------------------------------------------------------------------
 // OmawebDisplay
@@ -38,7 +214,9 @@ struct OmawebDisplay {
     EGLDisplay eglDisplay;
     WPEDRMDevice *drmDevice;
     char *drmProblem;
+    WPEBufferFormats *waylandFormats;
     gboolean explicitSync;
+    OmawebScreen *screen;
     WPEBufferFormats *opaqueFormats;
 };
 struct OmawebDisplayClass {
@@ -145,7 +323,7 @@ static bool lookUpDrmDevice(OmawebDisplay *self)
 static gboolean omawebDisplayConnect(WPEDisplay *display, GError **error)
 {
     auto *self = OMAWEB_DISPLAY(display);
-    if (self->mode == RenderMode::Software)
+    if (self->mode != RenderMode::OpenGL)
         return TRUE;
     if (self->eglDisplay == EGL_NO_DISPLAY) {
         g_set_error_literal(error, WPE_DISPLAY_ERROR, WPE_DISPLAY_ERROR_CONNECTION_FAILED, "Qt has no EGL display");
@@ -180,7 +358,7 @@ static gpointer omawebDisplayGetEGLDisplay(WPEDisplay *display, GError **error)
 {
     auto *self = OMAWEB_DISPLAY(display);
     if (self->mode == RenderMode::Software || self->eglDisplay == EGL_NO_DISPLAY) {
-        g_set_error_literal(error, WPE_DISPLAY_ERROR, WPE_DISPLAY_ERROR_NOT_SUPPORTED, "Omaweb renders in software");
+        g_set_error_literal(error, WPE_DISPLAY_ERROR, WPE_DISPLAY_ERROR_NOT_SUPPORTED, "Omaweb has no UI EGL display");
         return nullptr;
     }
     return self->eglDisplay;
@@ -216,9 +394,15 @@ const FenceFunctions &fences()
 }
 }
 
-static gboolean supportsExplicitSync(OmawebDisplay *self)
+static gboolean supportsExplicitSync(OmawebDisplay *self, omaweb::WaylandDisplay *wayland)
 {
-    if (self->mode != RenderMode::OpenGL || OMAWEB_DEV_SWITCH("OMAWEB_EXPLICIT_SYNC") == "0")
+    // A wl_buffer.release covers compositor reads. Without an explicit-sync
+    // Wayland protocol WPE monitors the producer fence before render_buffer.
+    if (OMAWEB_DEV_SWITCH("OMAWEB_EXPLICIT_SYNC") == "0")
+        return FALSE;
+    if (self->mode == RenderMode::WaylandSubsurface)
+        return wayland && wayland->hasExplicitSync();
+    if (self->mode != RenderMode::OpenGL)
         return FALSE;
     const auto extensions = QByteArray(eglQueryString(self->eglDisplay, EGL_EXTENSIONS)).split(' ');
     return extensions.contains("EGL_ANDROID_native_fence_sync") && extensions.contains("EGL_KHR_wait_sync")
@@ -230,14 +414,14 @@ static gboolean omawebDisplayUseExplicitSync(WPEDisplay *display)
     return OMAWEB_DISPLAY(display)->explicitSync;
 }
 
-bool omaweb::waitForRenderingFence(WPEBuffer *buffer)
+bool omaweb::waitForRenderingFence(WPEBuffer *buffer, bool allowEglWait)
 {
     const int fd = wpe_buffer_take_rendering_fence(buffer);
     if (fd < 0)
         return true;
 
     bool ready = false;
-    const EGLDisplay display = eglGetCurrentDisplay();
+    const EGLDisplay display = allowEglWait ? eglGetCurrentDisplay() : EGL_NO_DISPLAY;
     if (display != EGL_NO_DISPLAY && WPE_IS_BUFFER_DMA_BUF(buffer)) {
         // EGL takes its fd. Retain the original for a failed import or wait.
         const int copy = fcntl(fd, F_DUPFD_CLOEXEC, 0);
@@ -293,7 +477,9 @@ static void omawebDisplayFinalize(GObject *object)
     auto *self = OMAWEB_DISPLAY(object);
     if (self->drmDevice)
         wpe_drm_device_unref(self->drmDevice);
+    g_clear_object(&self->screen);
     g_clear_object(&self->opaqueFormats);
+    g_clear_object(&self->waylandFormats);
     g_free(self->drmProblem);
     G_OBJECT_CLASS(omaweb_display_parent_class)->finalize(object);
 }
@@ -314,12 +500,18 @@ static void omaweb_display_class_init(OmawebDisplayClass *klass)
     displayClass->create_view = omawebDisplayCreateView;
     displayClass->create_toplevel = omawebDisplayCreateToplevel;
     displayClass->get_egl_display = omawebDisplayGetEGLDisplay;
+    displayClass->get_preferred_buffer_formats = [](WPEDisplay *display) -> WPEBufferFormats * {
+        auto *formats = OMAWEB_DISPLAY(display)->waylandFormats;
+        return formats ? WPE_BUFFER_FORMATS(g_object_ref(formats)) : nullptr;
+    };
+    displayClass->get_n_screens = [](WPEDisplay *display) -> guint { return OMAWEB_DISPLAY(display)->screen ? 1 : 0; };
+    displayClass->get_screen = [](WPEDisplay *display, guint index) -> WPEScreen * {
+        return index == 0 ? reinterpret_cast<WPEScreen *>(OMAWEB_DISPLAY(display)->screen) : nullptr;
+    };
     displayClass->use_explicit_sync = omawebDisplayUseExplicitSync;
     displayClass->get_drm_device = omawebDisplayGetDRMDevice;
     displayClass->create_input_method_context = omawebDisplayCreateInputMethodContext;
-    // get_keymap: WPE's default XKB keymap. get_preferred_buffer_formats:
-    // WPE's default asks the EGL display which DMA-BUF formats it imports
-    // (WPEDisplay.cpp, wpeDisplayPreferredBufferFormats).
+    // Without Wayland advertisements WPE falls back to querying the EGL display.
 }
 
 // --- toplevel --------------------------------------------------------------
@@ -385,6 +577,9 @@ static void omaweb_toplevel_class_init(OmawebToplevelClass *klass)
             return TRUE;
         }, &sink);
         return sink && sink->setFullscreen(fullscreen);
+    };
+    WPE_TOPLEVEL_CLASS(klass)->get_screen = [](WPEToplevel *top) {
+        return reinterpret_cast<WPEScreen *>(OMAWEB_DISPLAY(wpe_toplevel_get_display(top))->screen);
     };
     WPE_TOPLEVEL_CLASS(klass)->resize = omawebToplevelResize;
 }
@@ -538,12 +733,20 @@ static void omaweb_im_context_class_init(OmawebIMContextClass *klass)
 
 namespace omaweb {
 
-WPEDisplay *createDisplay(RenderMode mode, void *eglDisplay, QString *error)
+WPEDisplay *createDisplay(RenderMode mode, void *eglDisplay, WaylandDisplay *wayland, QString *error)
 {
     auto *self = OMAWEB_DISPLAY(g_object_new(omaweb_display_get_type(), nullptr));
     self->mode = mode;
+    if (wayland) {
+        self->drmDevice = wpe_drm_device_ref(wayland->device);
+        self->waylandFormats = WPE_BUFFER_FORMATS(g_object_ref(wayland->formats));
+    }
     self->eglDisplay = mode == RenderMode::OpenGL && eglDisplay ? static_cast<EGLDisplay>(eglDisplay) : EGL_NO_DISPLAY;
-    self->explicitSync = supportsExplicitSync(self);
+    self->explicitSync = supportsExplicitSync(self, wayland);
+    if (mode == RenderMode::WaylandSubsurface && OMAWEB_DEV_SWITCH("OMAWEB_WPE_SCREEN") != "0") {
+        if (auto *output = QGuiApplication::primaryScreen())
+            self->screen = createScreen(*output);
+    }
     GError *gerror = nullptr;
     if (!wpe_display_connect(WPE_DISPLAY(self), &gerror)) {
         if (error)
@@ -557,6 +760,28 @@ WPEDisplay *createDisplay(RenderMode mode, void *eglDisplay, QString *error)
     wpe_display_set_available_input_devices(WPE_DISPLAY(self),
         static_cast<WPEAvailableInputDevices>(WPE_AVAILABLE_INPUT_DEVICE_TOUCHSCREEN | WPE_AVAILABLE_INPUT_DEVICE_KEYBOARD | WPE_AVAILABLE_INPUT_DEVICE_MOUSE));
     return WPE_DISPLAY(self);
+}
+
+void screenFrameRequested(WPEDisplay *display, const void *view)
+{
+    if (auto *screen = OMAWEB_DISPLAY(display)->screen)
+        screen->observer->clock->requested(view);
+}
+
+void screenFrameFinished(WPEDisplay *display, const void *view, std::optional<uint32_t> timestamp)
+{
+    if (auto *screen = OMAWEB_DISPLAY(display)->screen)
+        screen->observer->clock->finished(view, timestamp);
+}
+
+void updateScreen(WPEDisplay *display, const QScreen &output)
+{
+    if (!OMAWEB_IS_DISPLAY(display))
+        return;
+    if (auto *screen = OMAWEB_DISPLAY(display)->screen) {
+        describeScreen(screen, output);
+        screen->observer->clock->setPeriod(milliHzOf(output));
+    }
 }
 
 RenderMode displayMode(WPEDisplay *display)
