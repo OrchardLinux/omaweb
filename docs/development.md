@@ -12,6 +12,13 @@ Needs Qt 6.5 or newer (`qt6-base`, `qt6-declarative`), CMake, pkg-config and
 Without WPE (macOS), `-DOMAWEB_BUILD_APP=OFF` builds only the core and its
 tests.
 
+`-DOMAWEB_DEVELOPER_BUILD=ON` builds in the test hooks: the control socket
+(`--enable-control`, `--eval`, `--navigate`, `--info`), separate profiles
+(`--profile`, `--no-remote`), cookie seeds (`--seed-cookies`) and the
+`OMAWEB_*` engine switches used for measurements. Release packages never
+have them; without the option those switches read as unset and the
+command-line options are unknown.
+
 ## CI and the package
 
 `pkgbuild/packages-recipe` is the recipe of OrchardLinux/packages'
