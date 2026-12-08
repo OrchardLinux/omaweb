@@ -44,6 +44,10 @@ if(OMAWEB_BUILD_APP)
     # which wpewebkit depends on anyway.
     pkg_check_modules(WPE REQUIRED IMPORTED_TARGET
         wpe-webkit-2.0>=2.54 wpe-platform-2.0 egl gio-2.0 libpsl)
+    # Developer builds seed cookies through libsoup (wpewebkit's own).
+    if(OMAWEB_DEVELOPER_BUILD)
+        pkg_check_modules(SOUP REQUIRED IMPORTED_TARGET libsoup-3.0)
+    endif()
 
     qt_add_executable(omaweb
         src/main.cpp
@@ -82,6 +86,9 @@ if(OMAWEB_BUILD_APP)
         OMAWEB_VERSION="${PROJECT_VERSION}"
         OMAWEB_DATADIR="${CMAKE_INSTALL_FULL_DATADIR}/omaweb")
     target_link_libraries(omaweb PRIVATE omaweb_core Qt6::Gui Qt6::Quick Qt6::DBus PkgConfig::WPE)
+    if(OMAWEB_DEVELOPER_BUILD)
+        target_link_libraries(omaweb PRIVATE PkgConfig::SOUP)
+    endif()
 
     install(TARGETS omaweb RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
     install(FILES data/rules.json data/rules.version data/README.md

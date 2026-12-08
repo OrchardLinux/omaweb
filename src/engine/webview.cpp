@@ -1,6 +1,7 @@
 #include "webview.h"
 
 #include "../core/address.h"
+#include "../core/devbuild.h"
 #include "../core/pagehelpers.h"
 #include "browserengine.h"
 
@@ -505,6 +506,109 @@ WebKitSettings *WebView::settings() const
     return m_webView ? webkit_web_view_get_settings(m_webView) : nullptr;
 }
 
+#ifdef OMAWEB_DEVELOPER_BUILD
+// Developer builds: --info and --eval on a browser started with
+// --enable-control.
+
+// WPE 2.54 does not expose the PID of a view. Walk our children (including
+// the sandbox launcher) on request. With several page processes the PID is
+// ambiguous, so report zero instead of attributing another window's work.
+static qint64 webProcessPid()
+{
+    QList<qint64> pending{QCoreApplication::applicationPid()};
+    qint64 found = 0;
+    while (!pending.isEmpty()) {
+        const QString base = QStringLiteral("/proc/%1/").arg(pending.takeLast());
+        const QDir tasks(base + QStringLiteral("task"));
+        for (const QString &tid : tasks.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+            QFile children(tasks.filePath(tid + QStringLiteral("/children")));
+            if (!children.open(QIODevice::ReadOnly))
+                continue;
+            for (const QByteArray &child : children.readAll().simplified().split(' ')) {
+                const qint64 pid = child.toLongLong();
+                if (!pid)
+                    continue;
+                QFile comm(QStringLiteral("/proc/%1/comm").arg(pid));
+                if (!comm.open(QIODevice::ReadOnly))
+                    continue;
+                const QByteArray name = comm.readAll().trimmed();
+                if (name == "WPEWebProcess") {
+                    if (found && found != pid)
+                        return 0;
+                    found = pid;
+                } else if (name == "bwrap")
+                    pending.append(pid);
+            }
+        }
+    }
+    return found;
+}
+
+QJsonObject WebView::infoSnapshot() const
+{
+    return {{"url", url()}, {"title", title()}, {"loading", loading()}, {"progress", progress()},
+            {"renderPath", renderPath()}, {"renderProblem", renderProblem()}, {"ready", ready()},
+            {"webProcessPid", m_webView && !trimmed() ? webProcessPid() : 0}};
+}
+
+void WebView::evaluateJavaScript(const QString &script, ScriptReply done)
+{
+    if (!m_webView || trimmed())
+        return done(false, QStringLiteral("no active page"));
+    webkit_web_view_call_async_javascript_function(m_webView, script.toUtf8(), -1, nullptr, nullptr, nullptr, nullptr,
+        [](GObject *source, GAsyncResult *result, gpointer data) {
+            std::unique_ptr<ScriptReply> reply(static_cast<ScriptReply *>(data));
+            GError *error = nullptr;
+            JSCValue *value = webkit_web_view_call_async_javascript_function_finish(WEBKIT_WEB_VIEW(source), result, &error);
+            if (!value) {
+                (*reply)(false, QString::fromUtf8(error ? error->message : "JavaScript evaluation failed"));
+                g_clear_error(&error);
+                return;
+            }
+            gchar *json = jsc_value_is_undefined(value) ? g_strdup("null") : jsc_value_to_json(value, 0);
+            (*reply)(json != nullptr, json ? QString::fromUtf8(json) : QStringLiteral("result cannot be serialized as JSON"));
+            g_free(json);
+            g_object_unref(value);
+        }, new ScriptReply(std::move(done)));
+}
+#endif
+
+#ifdef OMAWEB_DEVELOPER_BUILD
+// Developer builds: OMAWEB_WEBGL=0, OMAWEB_DEVTOOLS=1 (or WebKit's inspector
+// server variables), OMAWEB_COMPOSITOR=texmap|skia and OMAWEB_WPE_FEATURES,
+// a comma-separated list of +Feature or -Feature.
+static void applyDeveloperSwitches(WebKitSettings *settings)
+{
+    if (qgetenv("OMAWEB_WEBGL") == "0")
+        webkit_settings_set_enable_webgl(settings, FALSE);
+    webkit_settings_set_enable_developer_extras(settings, qgetenv("OMAWEB_DEVTOOLS") == "1"
+        || !qEnvironmentVariableIsEmpty("WEBKIT_INSPECTOR_HTTP_SERVER") || !qEnvironmentVariableIsEmpty("WEBKIT_INSPECTOR_SERVER"));
+    QList<QByteArray> overrides = qgetenv("OMAWEB_WPE_FEATURES").split(',');
+    const auto compositor = qgetenv("OMAWEB_COMPOSITOR");
+    if (compositor == "texmap")
+        overrides.prepend("-UseSkiaForComposition");
+    else if (compositor == "skia")
+        overrides.prepend("+UseSkiaForComposition");
+    if (overrides.size() == 1 && overrides.first().isEmpty())
+        return;
+
+    WebKitFeatureList *features = webkit_settings_get_all_features();
+    for (QByteArray entry : overrides) {
+        entry = entry.trimmed();
+        if (entry.isEmpty())
+            continue;
+        const bool enabled = entry.startsWith('+');
+        auto *feature = webkit_feature_list_find(features, entry.constData() + 1);
+        if (!feature || (!enabled && !entry.startsWith('-'))) {
+            qWarning("omaweb: unknown WPE feature override: %s", entry.constData());
+            continue;
+        }
+        webkit_settings_set_feature_enabled(settings, feature, enabled);
+    }
+    webkit_feature_list_unref(features);
+}
+#endif
+
 void WebView::createWebView()
 {
     if (m_webView || !m_window)
@@ -517,17 +621,25 @@ void WebView::createWebView()
         return;
     }
 
+    if (!engine->cookiesReady()) {
+        connect(engine, &BrowserEngine::cookiesSeeded, this, &WebView::createWebView, Qt::UniqueConnection);
+        return;
+    }
     WebKitSettings *settings = webkit_settings_new();
     webkit_settings_set_user_agent(settings, BrowserEngine::mobileUserAgent());
     webkit_settings_set_enable_smooth_scrolling(settings, FALSE);
     // Media plays only after a tap (Berkay Kösebay, omarchy-a#193).
-    webkit_settings_set_media_playback_requires_user_gesture(settings, TRUE);
+    const bool autoplay = OMAWEB_DEV_SWITCH("OMAWEB_ALLOW_AUTOPLAY") == "1";
+    webkit_settings_set_media_playback_requires_user_gesture(settings, !autoplay);
     webkit_settings_set_enable_media(settings, TRUE);
     webkit_settings_set_media_playback_allows_inline(settings, TRUE);
+#ifdef OMAWEB_DEVELOPER_BUILD
+    applyDeveloperSwitches(settings);
+#endif
     m_pageCacheDefault = !BrowserEngine::lowMemoryDevice();
 
     m_contentManager = webkit_user_content_manager_new();
-    WebKitWebsitePolicies *policies = webkit_website_policies_new_with_policies("autoplay", WEBKIT_AUTOPLAY_DENY, nullptr);
+    WebKitWebsitePolicies *policies = webkit_website_policies_new_with_policies("autoplay", autoplay ? WEBKIT_AUTOPLAY_ALLOW : WEBKIT_AUTOPLAY_DENY, nullptr);
 
     m_webView = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW,
         "display", engine->display(),

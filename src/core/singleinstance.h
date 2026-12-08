@@ -27,7 +27,8 @@ public:
     };
     // activationToken: the forwarding launch's XDG activation token (empty
     // when it had none), for the primary to raise its window with.
-    using Handler = std::function<Reply(const QStringList &arguments, const QString &activationToken)>;
+    using Respond = std::function<void(Reply)>;
+    using Handler = std::function<void(const QStringList &, const QString &, Respond)>;
 
     // name is the socket file's name inside the runtime directory.
     explicit SingleInstance(const QString &name = QStringLiteral("omaweb"), QObject *parent = nullptr);
@@ -46,6 +47,11 @@ public:
     // Becomes the primary. A stale socket left by a crashed primary is
     // replaced; a live one is not. Returns false when another primary won.
     bool listen(Handler handler);
+
+    bool listen(std::function<Reply(const QStringList &, const QString &)> handler)
+    {
+        return listen([handler](const QStringList &args, const QString &token, Respond respond) { respond(handler(args, token)); });
+    }
 
     bool isPrimary() const { return m_server.isListening(); }
 

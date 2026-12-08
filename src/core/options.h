@@ -12,6 +12,10 @@ namespace omaweb {
 
 inline constexpr int defaultIdleTrimMinutes = 5;
 
+// Developer builds only (devbuild.h): commands for a browser started with
+// --enable-control.
+enum class ControlCommand { None, Eval, Navigate, Info };
+
 struct Options {
     bool help = false;
     bool resident = false;   // --resident: closing hides; processes stay warm
@@ -25,6 +29,13 @@ struct Options {
     QString title;           // --title: window & application display name
     std::optional<double> idleTrimMinutes;
     QStringList targets;     // URL or search terms, joined with spaces
+    // Developer builds only; always unset in release builds.
+    bool noRemote = false;      // --no-remote: never forward to a running browser
+    bool enableControl = false; // --enable-control: accept control commands
+    ControlCommand control = ControlCommand::None;
+    QString controlArgument;
+    QString profileDir;         // --profile DIR
+    QString seedCookiesFile;    // --seed-cookies FILE
 
     QString target() const { return targets.join(QLatin1Char(' ')).trimmed(); }
     bool wantsResident() const { return resident || hidden || daemon; }

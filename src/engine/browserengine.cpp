@@ -1,10 +1,19 @@
 #include "browserengine.h"
 
+#include "../core/devbuild.h"
 #include "webkitfilterstore.h"
 
 #include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
+#ifdef OMAWEB_DEVELOPER_BUILD
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QPointer>
+#include <libsoup/soup.h>
+#include <limits>
+#endif
 #include <QOpenGLContext>
 #include <QQuickWindow>
 #include <QSGRendererInterface>
@@ -138,12 +147,19 @@ bool BrowserEngine::ensureDisplay(QQuickWindow *window, QString *error)
 
 QString BrowserEngine::profileDataDir() const
 {
+    // Developer builds: --profile keeps everything in its own directory.
+    const QString profile = QString::fromLocal8Bit(OMAWEB_DEV_SWITCH("OMAWEB_PROFILE"));
+    if (!profile.isEmpty())
+        return profile + QLatin1String("/data");
     const QString base = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation) + QLatin1String("/omaweb");
     return m_profileSlug.isEmpty() ? base : base + QLatin1String("/apps/") + m_profileSlug;
 }
 
 QString BrowserEngine::profileCacheDir() const
 {
+    const QString profile = QString::fromLocal8Bit(OMAWEB_DEV_SWITCH("OMAWEB_PROFILE"));
+    if (!profile.isEmpty())
+        return profile + QLatin1String("/cache");
     const QString base = QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + QLatin1String("/omaweb");
     return m_profileSlug.isEmpty() ? base : base + QLatin1String("/apps/") + m_profileSlug;
 }
@@ -161,15 +177,73 @@ void BrowserEngine::prepare()
     QDir().mkpath(data);
     QDir().mkpath(cache);
     m_session = webkit_network_session_new(QFile::encodeName(data).constData(), QFile::encodeName(cache).constData());
+#ifdef OMAWEB_DEVELOPER_BUILD
+    if (const QString seed = qEnvironmentVariable("OMAWEB_SEED_COOKIES"); !seed.isEmpty())
+        seedCookies(webkit_network_session_get_cookie_manager(m_session), seed);
+#endif
     m_context = webkit_web_context_new();
     // Berkay's choice: a document browser's cache, not a full web browser's.
     webkit_web_context_set_cache_model(m_context, WEBKIT_CACHE_MODEL_DOCUMENT_BROWSER);
-    startFilter();
+    startFilter(cache + QLatin1String("/filters"));
 }
 
-void BrowserEngine::startFilter()
+#ifdef OMAWEB_DEVELOPER_BUILD
+// Developer builds: cookies for measurements on pages that need a login or
+// a consent decision, from a JSON array of {name, value, domain, path,
+// secure, sameSite, maxAgeDays}.
+void BrowserEngine::seedCookies(WebKitCookieManager *manager, const QString &path)
 {
-    const QString cache = profileCacheDir() + QLatin1String("/filters");
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        qWarning("omaweb: cannot open cookie seed: %s", qPrintable(file.errorString()));
+        return;
+    }
+    const auto doc = QJsonDocument::fromJson(file.readAll());
+    if (!doc.isArray()) {
+        qWarning("omaweb: expected a JSON array in the cookie seed");
+        return;
+    }
+    for (const auto &entry : doc.array()) {
+        const auto obj = entry.toObject();
+        const auto name = obj.value("name").toString().toUtf8();
+        const auto domain = obj.value("domain").toString().toUtf8();
+        if (name.isEmpty() || domain.isEmpty() || !obj.value("value").isString()) {
+            qWarning("omaweb: skipping an incomplete seed cookie");
+            continue;
+        }
+        const int days = obj.value("maxAgeDays").toInt(-1);
+        const int maxAge = days < 0 ? -1 : int(qMin<qint64>(qint64(days) * 86400, std::numeric_limits<int>::max()));
+        SoupCookie *cookie = soup_cookie_new(name, obj.value("value").toString().toUtf8(), domain,
+                                             obj.value("path").toString(QStringLiteral("/")).toUtf8(), maxAge);
+        if (!cookie)
+            continue;
+        soup_cookie_set_secure(cookie, obj.value("secure").toBool());
+        const auto sameSite = obj.value("sameSite").toString().toLower();
+        if (sameSite == QLatin1String("strict"))
+            soup_cookie_set_same_site_policy(cookie, SOUP_SAME_SITE_POLICY_STRICT);
+        else if (sameSite == QLatin1String("lax"))
+            soup_cookie_set_same_site_policy(cookie, SOUP_SAME_SITE_POLICY_LAX);
+        else if (sameSite == QLatin1String("none"))
+            soup_cookie_set_same_site_policy(cookie, SOUP_SAME_SITE_POLICY_NONE);
+
+        ++m_pendingCookies;
+        webkit_cookie_manager_add_cookie(manager, cookie, nullptr, [](GObject *source, GAsyncResult *result, gpointer data) {
+            std::unique_ptr<QPointer<BrowserEngine>> engine(static_cast<QPointer<BrowserEngine> *>(data));
+            GError *error = nullptr;
+            if (!webkit_cookie_manager_add_cookie_finish(WEBKIT_COOKIE_MANAGER(source), result, &error)) {
+                qWarning("omaweb: could not add a seed cookie: %s", error->message);
+                g_error_free(error);
+            }
+            if (*engine && !--(*engine)->m_pendingCookies)
+                Q_EMIT (*engine)->cookiesSeeded();
+        }, new QPointer<BrowserEngine>(this));
+        soup_cookie_free(cookie);
+    }
+}
+#endif
+
+void BrowserEngine::startFilter(const QString &cache)
+{
     m_filterStore = std::make_unique<WebKitFilterStore>(cache);
     m_filter = std::make_unique<FilterCache>(m_filterStore.get(), dataDir(), configDir() + QLatin1String("/filter-allowlist"));
     connect(m_filter.get(), &FilterCache::finished, this, [this](FilterCache::Status status) {

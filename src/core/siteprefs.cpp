@@ -1,4 +1,5 @@
 #include "siteprefs.h"
+#include "devbuild.h"
 
 #include <QDir>
 #include <QFile>
@@ -69,6 +70,8 @@ QString configDir()
     const QByteArray override = qgetenv("OMAWEB_CONFIG_DIR");
     if (!override.isEmpty())
         return QString::fromLocal8Bit(override);
+    if (const QString profile = QString::fromLocal8Bit(OMAWEB_DEV_SWITCH("OMAWEB_PROFILE")); !profile.isEmpty())
+        return profile + QLatin1String("/config");
     return QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + QLatin1String("/omaweb");
 }
 
