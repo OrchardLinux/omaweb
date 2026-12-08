@@ -51,11 +51,7 @@ jobs:
           rm -rf "$dest"
           mkdir -p "$dest/arch"
           cp pkgbuild/packages-recipe/source.json "$dest/"
-          # A developer build: the smoke test drives the browser through its
-          # test hooks (OMAWEB_SCREENSHOT, OMAWEB_TEST_COLLAPSE), which release
-          # builds leave out. Release packages are built from the recipe as is.
           sed -e "s/^_commit=.*/_commit=$commit/" -e "s/^sha256sums=.*/sha256sums=('SKIP')/" \
-            -e "s/-DOMAWEB_DEVELOPER_BUILD=OFF/-DOMAWEB_DEVELOPER_BUILD=ON/" \
             pkgbuild/packages-recipe/arch/PKGBUILD > "$dest/arch/PKGBUILD"
           # The archive GitHub would serve for this commit, made here: makepkg
           # takes a source that is already there instead of downloading it.
@@ -66,7 +62,30 @@ jobs:
         working-directory: packages
         # The builder takes what a package needs from [orchard], the packages
         # repository's releases, which it finds through GITHUB_REPOSITORY.
-        run: GITHUB_REPOSITORY=OrchardLinux/packages ci/build-package arch omaweb "${{ matrix.arch }}" "$VERSION"
+        run: |
+          GITHUB_REPOSITORY=OrchardLinux/packages ci/build-package arch omaweb "${{ matrix.arch }}" "$VERSION"
+          mkdir -p release
+          mv out/*.pkg.tar.zst release/
+          # The release package must carry no test hooks, whatever the recipe says.
+          for p in release/*.pkg.tar.zst; do
+            tar --zstd -xOf "$p" usr/bin/omaweb > "$RUNNER_TEMP/omaweb.bin" || { echo "::error::cannot read usr/bin/omaweb from $p"; exit 1; }
+            if grep -q OMAWEB_SCREENSHOT "$RUNNER_TEMP/omaweb.bin"; then
+              echo "::error::$p contains the developer test hooks"; exit 1
+            fi
+          done
+
+      # A developer build for the pictures: the smoke test drives the browser
+      # through its test hooks (OMAWEB_SCREENSHOT, OMAWEB_TEST_COLLAPSE), which
+      # the release package leaves out. It is uploaded as omaweb-dev-aarch64,
+      # never as the package.
+      - name: Build a developer build for the pictures
+        if: matrix.arch == 'aarch64'
+        working-directory: packages
+        run: |
+          recipe=packages/omaweb/arch/PKGBUILD
+          grep -q -- '-DOMAWEB_DEVELOPER_BUILD=OFF' "$recipe" || { echo "::error::$recipe has no -DOMAWEB_DEVELOPER_BUILD=OFF to switch on"; exit 1; }
+          sed -i "s/-DOMAWEB_DEVELOPER_BUILD=OFF/-DOMAWEB_DEVELOPER_BUILD=ON/" "$recipe"
+          GITHUB_REPOSITORY=OrchardLinux/packages ci/build-package arch omaweb aarch64 "$VERSION"
 
       # The installed package, started headless: it must come up without a
       # QML error and show the start screen and a page with a dialog.
@@ -85,9 +104,21 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      # omaweb-<arch>: the release package, built from the recipe as is.
       - uses: actions/upload-artifact@v4
         with:
           name: omaweb-${{ matrix.arch }}
+          path: packages/release/*.pkg.tar.zst
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
+      # omaweb-dev-aarch64: the developer build the pictures were taken with
+      # (test hooks, --enable-control). Not for installing as the browser.
+      - uses: actions/upload-artifact@v4
+        if: matrix.arch == 'aarch64'
+        with:
+          name: omaweb-dev-aarch64
           path: packages/out/*.pkg.tar.zst
           compression-level: 0
           if-no-files-found: error
