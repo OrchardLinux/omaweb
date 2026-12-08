@@ -32,13 +32,14 @@ the unit tests and a checkout run use them), `OMAWEB_IDLE_TRIM_MINUTES`
 `pkgbuild/packages-recipe` is the recipe of OrchardLinux/packages'
 `packages/omaweb`. CI (`.github/workflows/build.yml`) builds it from each
 commit with that repository's builder (`ci/build-package`, the Arch Linux ARM
-containers it uses) for aarch64 and armv7h, which runs the unit tests, then
-installs the aarch64 package (built as a developer build) in a fresh
-container and starts it headless
-(`ci/smoke-test`): any QML error fails, and pictures of the start screen, a
-page with an alert and an iPad-sized page are kept as the run's artifact.
-`OMAWEB_SCREENSHOT=FILE` (with `OMAWEB_SCREENSHOT_DELAY` seconds) is what
-takes them.
+containers it uses) for aarch64 and armv7h, which runs the unit tests and
+keeps the release packages as `omaweb-<arch>`. For aarch64 it then builds a
+developer build too, installs it in a fresh container and starts it
+headless (`ci/smoke-test`): any QML error fails, and pictures of the start
+screen, a page with an alert and an iPad-sized page are kept as the run's
+artifact. `OMAWEB_SCREENSHOT=FILE` (with `OMAWEB_SCREENSHOT_DELAY` seconds)
+is what takes them. That developer build is kept as `omaweb-dev-aarch64`,
+never as the package.
 
 ## Tests
 
