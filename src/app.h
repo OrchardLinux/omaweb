@@ -58,6 +58,10 @@ public:
     // The system is short of memory (GMemoryMonitor): hidden pages go.
     void memoryPressure() { m_policy.memoryPressure(); }
 
+    // --quit, SIGTERM, SIGINT or SIGHUP: every window goes, resident or
+    // not, and with them WebKit's processes; then the event loop ends.
+    void quitAll();
+
     // Whether the icon theme has an icon for this name or MIME type (the
     // UI then asks image://fileicons for it, else draws a line glyph).
     Q_INVOKABLE static bool hasIcon(const QString &nameOrMimeType);
@@ -75,7 +79,6 @@ private:
     void present(QQuickWindow *window);
     void openInMain(const QString &uri);
     void openNewWindow(const QString &uri);
-    void quitAll();
     void updateVisibility();
     void trimHiddenPages();
     bool ready() const;

@@ -14,9 +14,13 @@
 #include <QStandardPaths>
 #include <QQmlApplicationEngine>
 #include <QQuickWindow>
+#include <QSocketNotifier>
 #include <QTimer>
 
+#include <csignal>
 #include <cstdio>
+#include <fcntl.h>
+#include <unistd.h>
 
 namespace {
 
@@ -44,6 +48,43 @@ QStringList resolveFileArguments(QStringList arguments)
 void onLowMemory(GMemoryMonitor *, GMemoryMonitorWarningLevel, gpointer app)
 {
     static_cast<omaweb::App *>(app)->memoryPressure();
+}
+
+// SIGTERM, SIGINT and SIGHUP close the browser as --quit does. The default
+// action ends this process at once, without closing WebKit's sandboxed
+// processes, and an inherited "ignore" would keep it running. The handler
+// only writes to a pipe and the event loop quits. Should that hang, a second
+// signal, or the alarm five seconds on, ends the process.
+int quitPipe[2] = {-1, -1};
+
+void onQuitSignal(int signal)
+{
+    static volatile sig_atomic_t received = 0;
+    if (received)
+        _exit(128 + signal);
+    received = 1;
+    alarm(5); // SIGALRM's default action ends the process
+    const char byte = char(signal);
+    [[maybe_unused]] const ssize_t written = write(quitPipe[1], &byte, 1);
+}
+
+void quitOnSignals(QObject *parent, omaweb::App *app)
+{
+    if (pipe2(quitPipe, O_CLOEXEC | O_NONBLOCK) != 0)
+        return;
+    auto *notifier = new QSocketNotifier(quitPipe[0], QSocketNotifier::Read, parent);
+    QObject::connect(notifier, &QSocketNotifier::activated, parent, [notifier, app] {
+        char byte;
+        while (read(quitPipe[0], &byte, 1) > 0) { }
+        notifier->setEnabled(false);
+        app->quitAll();
+    });
+    struct sigaction action = {};
+    action.sa_handler = onQuitSignal;
+    sigemptyset(&action.sa_mask);
+    action.sa_flags = SA_RESTART;
+    for (int signal : {SIGTERM, SIGINT, SIGHUP})
+        sigaction(signal, &action, nullptr);
 }
 
 } // namespace
@@ -123,6 +164,8 @@ int main(int argc, char **argv)
         print(QStringLiteral("omaweb: another instance is starting\n"), stderr);
         return 1;
     }
+
+    quitOnSignals(&app, &omawebApp);
 
     GMemoryMonitor *memoryMonitor = g_memory_monitor_dup_default();
     if (memoryMonitor)
