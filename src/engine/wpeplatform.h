@@ -42,6 +42,9 @@ public:
     // once it is on screen and bufferReleased() when it stops showing it.
     virtual bool renderBuffer(WPEBuffer *buffer, const WPERectangle *damage, guint nDamage) = 0;
     virtual void setCursorName(const char *name) { Q_UNUSED(name); }
+    // The page asks for fullscreen (a video's button) or to leave it.
+    // Returns false when the window cannot change.
+    virtual bool setFullscreen(bool fullscreen) { Q_UNUSED(fullscreen); return false; }
 
     // The page's editable element gained or lost the input focus, moved its
     // caret, or changed the text around it (input method support).

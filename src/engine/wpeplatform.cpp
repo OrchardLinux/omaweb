@@ -378,6 +378,14 @@ static void omaweb_toplevel_class_init(OmawebToplevelClass *klass)
 {
     if (OMAWEB_DEV_SWITCH("OMAWEB_WPE_PREFERRED_FORMATS") != "0")
         WPE_TOPLEVEL_CLASS(klass)->get_preferred_buffer_formats = omawebToplevelFormats;
+    WPE_TOPLEVEL_CLASS(klass)->set_fullscreen = [](WPEToplevel *top, gboolean fullscreen) -> gboolean {
+        ViewSink *sink = nullptr;
+        wpe_toplevel_foreach_view(top, [](WPEToplevel *, WPEView *view, gpointer data) -> gboolean {
+            *static_cast<ViewSink **>(data) = OMAWEB_VIEW(view)->sink;
+            return TRUE;
+        }, &sink);
+        return sink && sink->setFullscreen(fullscreen);
+    };
     WPE_TOPLEVEL_CLASS(klass)->resize = omawebToplevelResize;
 }
 
