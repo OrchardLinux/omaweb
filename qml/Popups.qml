@@ -59,9 +59,12 @@ Item {
         return ""
     }
 
+    signal closed()
+
     function close() {
         kind = ""
         popups.page.forceActiveFocus()
+        closed()
     }
 
     // Beside a menu: close it. Beside a dialog: nothing; it needs an answer.
@@ -72,56 +75,57 @@ Item {
             close()
     }
 
+    function showOptionMenu(items) {
+        popups.options = items
+        popups.multiple = false
+        popups.kind = "select"
+    }
+    function showLinkMenu(uri) {
+        popups.menuUri = uri
+        popups.menuLink = uri
+        popups.kind = "link"
+    }
+    function showImageMenu(uri, linkUri) {
+        popups.menuUri = uri
+        popups.menuLink = linkUri
+        popups.kind = "image"
+    }
+    function showScriptDialog(kind, host, message, defaultText) {
+        popups.scriptKind = kind
+        popups.scriptHost = host
+        popups.scriptMessage = kind === "leave" && message === "" ? qsTr("Leave this page? What you changed may not be saved.") : message
+        promptField.text = defaultText
+        popups.kind = "script"
+        if (kind === "prompt")
+            promptField.input.forceActiveFocus()
+    }
+    function showAuthentication(host, realm, retry) {
+        popups.authHost = host
+        popups.authRealm = realm
+        popups.authRetry = retry
+        userField.text = ""
+        passwordField.text = ""
+        popups.kind = "auth"
+        userField.input.forceActiveFocus()
+    }
+    function showFileChooser(accept, multiple, recent) {
+        popups.accept = accept
+        popups.recent = recent
+        popups.folder = recent.length === 0 ? popups.home : ""
+        popups.kind = "files"
+    }
+    function showPermission(kind, host) {
+        popups.permissionKind = kind
+        popups.permissionHost = host
+        popups.kind = "permission"
+    }
+
     Connections {
         target: popups.page
-        function onOptionMenuRequested(items) {
-            popups.options = items
-            popups.multiple = false
-            popups.kind = "select"
-        }
         function onOptionMenuClosed() { if (popups.kind === "select") popups.close() }
-        function onLinkMenuRequested(uri) {
-            popups.menuUri = uri
-            popups.menuLink = uri
-            popups.kind = "link"
-        }
-        function onImageMenuRequested(uri, linkUri) {
-            popups.menuUri = uri
-            popups.menuLink = linkUri
-            popups.kind = "image"
-        }
-        function onScriptDialogRequested(kind, host, message, defaultText) {
-            popups.scriptKind = kind
-            popups.scriptHost = host
-            popups.scriptMessage = kind === "leave" && message === "" ? qsTr("Leave this page? What you changed may not be saved.") : message
-            promptField.text = defaultText
-            popups.kind = "script"
-            if (kind === "prompt")
-                promptField.input.forceActiveFocus()
-        }
         function onScriptDialogClosed() { if (popups.kind === "script") popups.close() }
-        function onAuthenticationRequested(host, realm, retry) {
-            popups.authHost = host
-            popups.authRealm = realm
-            popups.authRetry = retry
-            userField.text = ""
-            passwordField.text = ""
-            popups.kind = "auth"
-            userField.input.forceActiveFocus()
-        }
         function onAuthenticationClosed() { if (popups.kind === "auth") popups.close() }
-        function onFileChooserRequested(accept, multiple, recent) {
-            popups.accept = accept
-            popups.recent = recent
-            popups.folder = recent.length === 0 ? popups.home : ""
-            popups.kind = "files"
-        }
         function onFileChooserClosed() { if (popups.kind === "files") popups.close() }
-        function onPermissionRequested(kind, host) {
-            popups.permissionKind = kind
-            popups.permissionHost = host
-            popups.kind = "permission"
-        }
         function onPermissionClosed() { if (popups.kind === "permission") popups.close() }
     }
 
@@ -147,12 +151,17 @@ Item {
             popups.page.answerPermission(false)
     }
 
-    FolderListModel {
-        id: folderModel
-        folder: popups.folder !== "" ? popups.folder : popups.home
-        showDirsFirst: true
-        showDotAndDotDot: false
-        showHidden: false
+    // The folder listing exists only while the file chooser is open.
+    readonly property var folderModel: folderInstantiator.object
+    Instantiator {
+        id: folderInstantiator
+        active: popups.kind === "files"
+        delegate: FolderListModel {
+            folder: popups.folder !== "" ? popups.folder : popups.home
+            showDirsFirst: true
+            showDotAndDotDot: false
+            showHidden: false
+        }
     }
 
     // --- menus ---------------------------------------------------------------
@@ -254,7 +263,13 @@ Item {
                 width: parent.width
                 icon: "external-link"
                 text: qsTr("Open")
-                onClicked: { popups.close(); popups.page.load(popups.menuLink) }
+                onClicked: {
+                    // close() can unload this item: take what it needs first.
+                    const page = popups.page
+                    const uri = popups.menuLink
+                    popups.close()
+                    page.load(uri)
+                }
             }
             MenuRow {
                 visible: popups.kind === "link"
@@ -268,7 +283,12 @@ Item {
                 width: parent.width
                 icon: "image"
                 text: qsTr("Open image")
-                onClicked: { popups.close(); popups.page.load(popups.menuUri) }
+                onClicked: {
+                    const page = popups.page
+                    const uri = popups.menuUri
+                    popups.close()
+                    page.load(uri)
+                }
             }
             MenuRow {
                 visible: popups.kind === "image"
@@ -427,7 +447,7 @@ Item {
                     font.pixelSize: 11
                     color: Theme.sec
                     elide: Text.ElideMiddle
-                    text: popups.folder === "" ? qsTr("RECENT FILES") : folderModel.folder.toString().replace(/^file:\/\//, "")
+                    text: popups.folder === "" || !popups.folderModel ? qsTr("RECENT FILES") : popups.folderModel.folder.toString().replace(/^file:\/\//, "")
                 }
             }
             Repeater {
@@ -464,14 +484,14 @@ Item {
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
                 // Only while browsing: a hidden picker lists no folder.
-                model: popups.kind === "files" && popups.folder !== "" ? folderModel : null
+                model: popups.kind === "files" && popups.folder !== "" ? popups.folderModel : null
                 header: FileRow {
                     width: folderList.width
-                    visible: folderModel.folder.toString() !== "file:///"
+                    visible: !!popups.folderModel && popups.folderModel.folder.toString() !== "file:///"
                     height: visible ? 52 : 0
                     name: ".."
                     iconName: "folder"
-                    onClicked: popups.folder = folderModel.parentFolder.toString()
+                    onClicked: popups.folder = popups.folderModel.parentFolder.toString()
                 }
                 delegate: FileRow {
                     required property string filePath

@@ -1,5 +1,6 @@
 // Omaweb: a small touch browser for Omarchy A, on WPE WebKit and Qt Quick.
 #include "app.h"
+#include "core/devbuild.h"
 #include "core/options.h"
 #include "core/singleinstance.h"
 #include "engine/browserengine.h"
@@ -12,6 +13,7 @@
 #include <QGuiApplication>
 #include <QIcon>
 #include <QStandardPaths>
+#include <QSurfaceFormat>
 #include <QQmlApplicationEngine>
 #include <QQuickWindow>
 #include <QSocketNotifier>
@@ -163,6 +165,22 @@ int main(int argc, char **argv)
     // its software renderer (shared memory -> QPainter); Vulkan would mean a
     // copy per frame.
     const bool software = qgetenv("OMAWEB_RENDERER") == "software" || qgetenv("QT_QUICK_BACKEND") == "software";
+    if (!software && OMAWEB_DEV_SWITCH("OMAWEB_GL_DEPTH_STENCIL") != "1") {
+        // The opaque window clips only axis-aligned rectangles.
+        auto format = QSurfaceFormat::defaultFormat();
+        format.setDepthBufferSize(0);
+        format.setStencilBufferSize(0);
+        format.setAlphaBufferSize(0);
+        format.setSamples(0);
+        QSurfaceFormat::setDefaultFormat(format);
+        // Qt Quick also uses this flag to allocate the RHI swapchain's
+        // depth/stencil renderbuffer and to select its 2D painter order.
+        qputenv("QSG_NO_DEPTH_BUFFER", "1");
+        QQuickWindow::setDefaultAlphaBuffer(false);
+    }
+    // QML's JavaScript runs in the interpreter: no JIT code pages.
+    if (qEnvironmentVariableIsEmpty("QV4_FORCE_INTERPRETER") && OMAWEB_DEV_SWITCH("OMAWEB_QML_JIT") != "1")
+        qputenv("QV4_FORCE_INTERPRETER", "1");
     QQuickWindow::setGraphicsApi(software ? QSGRendererInterface::Software : QSGRendererInterface::OpenGL);
 
     QGuiApplication app(argc, argv);
@@ -185,6 +203,7 @@ int main(int argc, char **argv)
     omaweb::BrowserEngine browser(appSlug);
     QQmlApplicationEngine engine;
     engine.addImageProvider(QStringLiteral("fileicons"), new omaweb::FileIcons);
+    engine.addImageProvider(QStringLiteral("lucide"), new omaweb::LucideIcons);
     omaweb::App omawebApp(&engine, &browser, options->enableControl);
     omawebApp.setAppMode(options->appMode, displayTitle);
     omaweb::App::setInstance(&omawebApp);

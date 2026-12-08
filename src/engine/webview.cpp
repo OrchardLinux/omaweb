@@ -36,6 +36,7 @@
 #include <QtMath>
 
 #include <algorithm>
+#include <unistd.h>
 #include <utility>
 
 namespace omaweb {
@@ -589,6 +590,15 @@ void WebView::attachToWindow(QQuickWindow *window)
         if (m_ackQueued.fetchAndStoreOrdered(0))
             frameShown();
     }, Qt::QueuedConnection);
+    // With explicit sync, WebKit may write into a buffer as soon as it is
+    // released; the release fence makes it wait for the GPU's last read.
+    connect(window, &QQuickWindow::afterRendering, this, [this] {
+        auto *engine = BrowserEngine::instance();
+        if (!engine || engine->mode() != RenderMode::OpenGL || !engine->display() || !wpe_display_use_explicit_sync(engine->display()))
+            return;
+        if (const int previous = m_releaseFence.fetchAndStoreOrdered(createReleaseFence()); previous >= 0)
+            close(previous);
+    }, Qt::DirectConnection);
     connect(window, &QWindow::visibleChanged, this, &WebView::updateMapped);
     connect(window, &QWindow::activeChanged, this, [this] {
         if (auto *view = wpeView())
@@ -819,6 +829,8 @@ void WebView::destroyWebView()
         }
     }
     g_clear_object(&m_webView);
+    if (const int fence = m_releaseFence.fetchAndStoreOrdered(-1); fence >= 0)
+        close(fence);
     g_clear_object(&m_contentManager);
 }
 
@@ -1094,6 +1106,8 @@ void WebView::frameShown()
         return;
     WPEView *view = wpeView();
     if (m_committed && m_committed != m_inFlight) {
+        if (const int fence = m_releaseFence.fetchAndStoreOrdered(-1); fence >= 0)
+            wpe_buffer_set_release_fence(m_committed, fence);
         if (view)
             wpe_view_buffer_released(view, m_committed);
         g_object_unref(m_committed);
@@ -1168,7 +1182,13 @@ QSGNode *WebView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
 
     if (engine->mode() == RenderMode::OpenGL) {
         auto *node = oldNode ? static_cast<FrameNode *>(oldNode) : new FrameNode;
-        if (source && WPE_IS_BUFFER_DMA_BUF(shown)) {
+        if (!waitForRenderingFence(shown)) {
+            // A failed producer must never be sampled, including on redraw.
+            delete node;
+            node = nullptr;
+            path = QStringLiteral("none");
+            problem = QStringLiteral("WebKit rendering fence failed");
+        } else if (source && WPE_IS_BUFFER_DMA_BUF(shown)) {
             const quint32 format = wpe_buffer_dma_buf_get_format(WPE_BUFFER_DMA_BUF(shown));
             const bool opaque = format == formatXRGB8888 || format == formatXBGR8888
                 || (m_allowOpaque && viewIsOpaque(wpeView()));

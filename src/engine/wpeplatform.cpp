@@ -5,8 +5,16 @@
 #include <EGL/egl.h>
 #include <EGL/eglext.h>
 
+#include <cerrno>
+#include <fcntl.h>
+#include <poll.h>
+#include <unistd.h>
+
 #include <libdrm/drm_fourcc.h>
 
+#include <QDeadlineTimer>
+#include <QOpenGLContext>
+#include <QOpenGLFunctions>
 #include <QByteArray>
 #include <QList>
 #include <QStringView>
@@ -30,6 +38,7 @@ struct OmawebDisplay {
     EGLDisplay eglDisplay;
     WPEDRMDevice *drmDevice;
     char *drmProblem;
+    gboolean explicitSync;
     WPEBufferFormats *opaqueFormats;
 };
 struct OmawebDisplayClass {
@@ -187,6 +196,98 @@ static WPEInputMethodContext *omawebDisplayCreateInputMethodContext(WPEDisplay *
     return WPE_INPUT_METHOD_CONTEXT(g_object_new(omaweb_im_context_get_type(), "view", view, nullptr));
 }
 
+namespace {
+struct FenceFunctions {
+    PFNEGLCREATESYNCKHRPROC create;
+    PFNEGLWAITSYNCKHRPROC wait;
+    PFNEGLDESTROYSYNCKHRPROC destroy;
+    PFNEGLDUPNATIVEFENCEFDANDROIDPROC dup;
+};
+
+const FenceFunctions &fences()
+{
+    static const FenceFunctions functions{
+        reinterpret_cast<PFNEGLCREATESYNCKHRPROC>(eglGetProcAddress("eglCreateSyncKHR")),
+        reinterpret_cast<PFNEGLWAITSYNCKHRPROC>(eglGetProcAddress("eglWaitSyncKHR")),
+        reinterpret_cast<PFNEGLDESTROYSYNCKHRPROC>(eglGetProcAddress("eglDestroySyncKHR")),
+        reinterpret_cast<PFNEGLDUPNATIVEFENCEFDANDROIDPROC>(eglGetProcAddress("eglDupNativeFenceFDANDROID"))
+    };
+    return functions;
+}
+}
+
+static gboolean supportsExplicitSync(OmawebDisplay *self)
+{
+    if (self->mode != RenderMode::OpenGL || OMAWEB_DEV_SWITCH("OMAWEB_EXPLICIT_SYNC") == "0")
+        return FALSE;
+    const auto extensions = QByteArray(eglQueryString(self->eglDisplay, EGL_EXTENSIONS)).split(' ');
+    return extensions.contains("EGL_ANDROID_native_fence_sync") && extensions.contains("EGL_KHR_wait_sync")
+        && fences().create && fences().wait && fences().destroy;
+}
+
+static gboolean omawebDisplayUseExplicitSync(WPEDisplay *display)
+{
+    return OMAWEB_DISPLAY(display)->explicitSync;
+}
+
+bool omaweb::waitForRenderingFence(WPEBuffer *buffer)
+{
+    const int fd = wpe_buffer_take_rendering_fence(buffer);
+    if (fd < 0)
+        return true;
+
+    bool ready = false;
+    const EGLDisplay display = eglGetCurrentDisplay();
+    if (display != EGL_NO_DISPLAY && WPE_IS_BUFFER_DMA_BUF(buffer)) {
+        // EGL takes its fd. Retain the original for a failed import or wait.
+        const int copy = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+        if (copy >= 0) {
+            const EGLint attrs[] = {EGL_SYNC_NATIVE_FENCE_FD_ANDROID, copy, EGL_NONE};
+            const EGLSyncKHR sync = fences().create(display, EGL_SYNC_NATIVE_FENCE_ANDROID, attrs);
+            if (sync != EGL_NO_SYNC_KHR) {
+                ready = fences().wait(display, sync, 0) == EGL_TRUE;
+                fences().destroy(display, sync);
+            } else {
+                close(copy);
+            }
+        }
+    }
+    if (!ready) {
+        // Without a GPU-side wait the render thread waits, but never without
+        // bound: a fence still pending after a second leaves the frame
+        // undrawn (the fence goes back to the buffer for the next try).
+        pollfd fence{fd, POLLIN, 0};
+        QDeadlineTimer deadline(1000);
+        int result;
+        do {
+            result = poll(&fence, 1, int(qMax<qint64>(0, deadline.remainingTime())));
+        } while (result < 0 && errno == EINTR);
+        ready = result > 0 && (fence.revents & POLLIN) && !(fence.revents & POLLERR);
+    }
+    if (ready)
+        close(fd);
+    else
+        wpe_buffer_set_rendering_fence(buffer, fd);
+    return ready;
+}
+
+int omaweb::createReleaseFence()
+{
+    const EGLDisplay display = eglGetCurrentDisplay();
+    auto *context = QOpenGLContext::currentContext();
+    if (display == EGL_NO_DISPLAY || !context || !fences().create || !fences().destroy || !fences().dup)
+        return -1;
+    const EGLint attrs[] = {EGL_SYNC_NATIVE_FENCE_FD_ANDROID, EGL_NO_NATIVE_FENCE_FD_ANDROID, EGL_NONE};
+    const EGLSyncKHR sync = fences().create(display, EGL_SYNC_NATIVE_FENCE_ANDROID, attrs);
+    if (sync == EGL_NO_SYNC_KHR)
+        return -1;
+    // The fence's fd exists once the commands before it are flushed.
+    context->functions()->glFlush();
+    const int fd = fences().dup(display, sync);
+    fences().destroy(display, sync);
+    return fd >= 0 ? fd : -1;
+}
+
 static void omawebDisplayFinalize(GObject *object)
 {
     auto *self = OMAWEB_DISPLAY(object);
@@ -213,6 +314,7 @@ static void omaweb_display_class_init(OmawebDisplayClass *klass)
     displayClass->create_view = omawebDisplayCreateView;
     displayClass->create_toplevel = omawebDisplayCreateToplevel;
     displayClass->get_egl_display = omawebDisplayGetEGLDisplay;
+    displayClass->use_explicit_sync = omawebDisplayUseExplicitSync;
     displayClass->get_drm_device = omawebDisplayGetDRMDevice;
     displayClass->create_input_method_context = omawebDisplayCreateInputMethodContext;
     // get_keymap: WPE's default XKB keymap. get_preferred_buffer_formats:
@@ -433,6 +535,7 @@ WPEDisplay *createDisplay(RenderMode mode, void *eglDisplay, QString *error)
     auto *self = OMAWEB_DISPLAY(g_object_new(omaweb_display_get_type(), nullptr));
     self->mode = mode;
     self->eglDisplay = mode == RenderMode::OpenGL && eglDisplay ? static_cast<EGLDisplay>(eglDisplay) : EGL_NO_DISPLAY;
+    self->explicitSync = supportsExplicitSync(self);
     GError *gerror = nullptr;
     if (!wpe_display_connect(WPE_DISPLAY(self), &gerror)) {
         if (error)

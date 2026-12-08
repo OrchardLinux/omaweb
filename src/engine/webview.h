@@ -296,6 +296,8 @@ private:
     WPEBuffer *m_committed = nullptr;
     QRegion m_pendingDamage; // logical pixels; empty = everything
     QAtomicInt m_ackQueued;
+    // Render thread: the fence of the last frame, for the next released buffer.
+    QAtomicInt m_releaseFence = -1;
     QString m_renderPath = QStringLiteral("none");
     QString m_renderProblem;
     bool m_warnedMixed = false;

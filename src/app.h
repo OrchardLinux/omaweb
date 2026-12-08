@@ -27,6 +27,8 @@ class App : public QObject
     Q_PROPERTY(bool resident READ resident NOTIFY residentChanged)
     Q_PROPERTY(bool appMode READ appMode CONSTANT)
     Q_PROPERTY(QString appTitle READ appTitle CONSTANT)
+    Q_PROPERTY(bool eagerPopups READ eagerPopups CONSTANT)
+    Q_PROPERTY(bool barLayer READ barLayer CONSTANT)
     // Tests (CI's pictures, a developer build): OMAWEB_TEST_COLLAPSE=0..1
     // holds the phone bar at that point of its collapse; -1 (unset) leaves
     // it to scrolling.
@@ -45,6 +47,11 @@ public:
         m_appMode = enabled;
         if (!title.isEmpty())
             m_appTitle = title;
+    }
+    static bool eagerPopups() { return OMAWEB_DEV_SWITCH("OMAWEB_EAGER_POPUPS") == "1"; }
+    static bool barLayer()
+    {
+        return OMAWEB_DEV_SWITCH("OMAWEB_BAR_LAYER") == "1" && QQuickWindow::graphicsApi() == QSGRendererInterface::OpenGL;
     }
     static double testCollapse()
     {
