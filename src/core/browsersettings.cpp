@@ -44,4 +44,17 @@ bool setDesktopPagesSetting(bool desktop, const QString &directory)
     return writeWord(directory + QLatin1String("/desktop-pages"), desktop ? QStringLiteral("on") : QStringLiteral("off"));
 }
 
+bool webGPUSetting(const QString &directory)
+{
+    return QFileInfo::exists(directory + QLatin1String("/webgpu"));
+}
+
+bool setWebGPUSetting(bool enabled, const QString &directory)
+{
+    const QString path = directory + QLatin1String("/webgpu");
+    if (!enabled)
+        return !QFileInfo::exists(path) || QFile::remove(path);
+    return writeWord(path, QString());
+}
+
 } // namespace omaweb

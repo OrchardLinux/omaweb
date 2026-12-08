@@ -328,6 +328,14 @@ Item {
                 onClicked: { popups.page.setDesktopPages(!checked); popups.close() }
             }
             MenuRow {
+                visible: popups.kind === "page" && popups.page.webGPUAvailable
+                width: parent.width
+                icon: "code"
+                text: qsTr("WebGPU (experimental)")
+                checked: popups.page.webGPU
+                onClicked: { popups.page.setWebGPU(!checked); popups.close() }
+            }
+            MenuRow {
                 visible: popups.kind === "image" && popups.menuLink !== ""
                 width: parent.width
                 icon: "link"

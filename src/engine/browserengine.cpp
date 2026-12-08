@@ -142,6 +142,40 @@ QByteArray BrowserEngine::userAgentForWindow(QQuickWindow *window) const
     return desktopPages(window) ? desktopUserAgent() : mobileUserAgent();
 }
 
+// Stock WPE 2.54 lists the WebGPU feature too, but has no backend behind
+// it: navigator.gpu stays empty. Orchard's wpewebkit loads wgpu-native for
+// it, so its library being installed is the sign of a working WebGPU.
+bool BrowserEngine::webGPUAvailable()
+{
+    static const bool available = [] {
+        WebKitFeatureList *features = webkit_settings_get_all_features();
+        const bool found = webkit_feature_list_find(features, "WebGPU") != nullptr;
+        webkit_feature_list_unref(features);
+        return found && QFileInfo::exists(QStringLiteral(OMAWEB_LIBDIR "/libwgpu_native.so.0"));
+    }();
+    return available;
+}
+
+bool BrowserEngine::webGPU() const
+{
+    // Developer builds: OMAWEB_WEBGPU=1 or 0 for measurements.
+    const QByteArray forced = OMAWEB_DEV_SWITCH("OMAWEB_WEBGPU");
+    if (forced == "1" || forced == "0")
+        return forced == "1" && webGPUAvailable();
+    return webGPUAvailable() && webGPUSetting();
+}
+
+bool BrowserEngine::setWebGPU(bool enabled)
+{
+    if (!setWebGPUSetting(enabled)) {
+        // Nothing changes: the menu row keeps showing the saved state.
+        qWarning("omaweb: cannot save the WebGPU choice in %s", qPrintable(configDir()));
+        return false;
+    }
+    Q_EMIT webGPUChanged();
+    return true;
+}
+
 bool BrowserEngine::lowMemoryDevice()
 {
     const qint64 bytes = physicalMemory();

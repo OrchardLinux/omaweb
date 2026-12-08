@@ -72,10 +72,18 @@ public:
     void setDesktopPages(bool desktop);
     QByteArray userAgentForWindow(QQuickWindow *window) const;
 
+    // WebGPU: off unless the user turns it on in the page menu. Available
+    // when this WebKit has the feature at all.
+    static bool webGPUAvailable();
+    bool webGPU() const;
+    // False (and nothing changes) when the choice cannot be saved.
+    bool setWebGPU(bool enabled);
+
 Q_SIGNALS:
     void filterChanged();
     // The desktop pages choice changed: views take the new user agent.
     void userAgentChanged();
+    void webGPUChanged();
 #ifdef OMAWEB_DEVELOPER_BUILD
     void cookiesSeeded();
 #endif
