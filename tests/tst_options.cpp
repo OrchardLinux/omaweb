@@ -1,4 +1,5 @@
 // The command line and the resident defaults.
+#include "core/devbuild.h"
 #include "core/options.h"
 
 #include <QFile>
@@ -103,9 +104,9 @@ private Q_SLOTS:
         marker.close();
         QVERIFY(residentByDefault(dir.path()));
         qputenv("OMAWEB_RESIDENT", "off");
-        QVERIFY(!residentByDefault(dir.path()));
+        QCOMPARE(residentByDefault(dir.path()), !developerBuild);
         qputenv("OMAWEB_RESIDENT", "YES");
-        QVERIFY(residentByDefault(QString()));
+        QCOMPARE(residentByDefault(QString()), developerBuild);
         qunsetenv("OMAWEB_RESIDENT");
     }
 

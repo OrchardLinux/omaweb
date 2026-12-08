@@ -194,7 +194,7 @@ QString usageText()
 
 bool residentByDefault(const QString &configDirectory)
 {
-    const QString env = QString::fromLocal8Bit(qgetenv("OMAWEB_RESIDENT")).trimmed().toLower();
+    const QString env = QString::fromLocal8Bit(OMAWEB_DEV_SWITCH("OMAWEB_RESIDENT")).trimmed().toLower();
     if (env == QLatin1String("1") || env == QLatin1String("true") || env == QLatin1String("yes") || env == QLatin1String("on"))
         return true;
     if (env == QLatin1String("0") || env == QLatin1String("false") || env == QLatin1String("no") || env == QLatin1String("off"))

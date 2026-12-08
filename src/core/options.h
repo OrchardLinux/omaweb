@@ -53,8 +53,8 @@ QString usageText();
 // trim off; the upper bound is what a 32-bit seconds timer holds.
 std::optional<double> parseTrimMinutes(const QString &text);
 
-// Resident by default: OMAWEB_RESIDENT=1/0 (true/yes/on, false/no/off),
-// else whether ~/.config/omaweb/resident exists.
+// Resident by default: whether ~/.config/omaweb/resident exists. Developer
+// builds also take OMAWEB_RESIDENT=1/0 (true/yes/on, false/no/off) first.
 bool residentByDefault(const QString &configDirectory);
 
 // Idle trim minutes from OMAWEB_IDLE_TRIM_MINUTES, else the default.

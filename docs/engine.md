@@ -63,7 +63,7 @@ Signals: `loadFailed(uri, message)`, `webProcessTerminated()`.
 
 ### Resident mode
 
-`omaweb --resident URL` (or `OMAWEB_RESIDENT=1`, or an empty
+`omaweb --resident URL` (or an empty
 `~/.config/omaweb/resident`) makes closing the main window hide it; the next
 open is immediate. While every window is hidden, the page process is
 stopped after five minutes (`--idle-trim-minutes N`, 0 = never) or at once
