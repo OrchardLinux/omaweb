@@ -30,6 +30,10 @@ public:
     // context and the content filter (compiled or loaded from the cache).
     // Resident mode calls it at start so the first page opens warm.
     void prepare();
+#ifdef OMAWEB_DEVELOPER_BUILD
+    // Developer builds: seeded cookies are in before the first page loads.
+    bool cookiesReady() const { return !m_pendingCookies; }
+#endif
     bool prepared() const { return m_session != nullptr; }
 
     // Creates the display on first use, matching the window's Qt Quick
@@ -57,11 +61,18 @@ public:
 
 Q_SIGNALS:
     void filterChanged();
+#ifdef OMAWEB_DEVELOPER_BUILD
+    void cookiesSeeded();
+#endif
 
 private:
     QString profileDataDir() const;
     QString profileCacheDir() const;
-    void startFilter();
+    void startFilter(const QString &cache);
+#ifdef OMAWEB_DEVELOPER_BUILD
+    void seedCookies(WebKitCookieManager *manager, const QString &path);
+    int m_pendingCookies = 0;
+#endif
 
     QString m_profileSlug;
     WPEDisplay *m_display = nullptr;

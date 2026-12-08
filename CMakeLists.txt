@@ -9,6 +9,9 @@ include(GNUInstallDirs)
 # only the engine-independent core and its tests build, on any system with Qt.
 option(OMAWEB_BUILD_APP "Build the browser (needs wpewebkit 2.54 with WPE Platform)" ON)
 option(OMAWEB_BUILD_TESTS "Build the unit tests" ON)
+# Test hooks: the control socket (--enable-control, --eval), separate profiles,
+# cookie seeds and the OMAWEB_* engine switches. Release builds leave them out.
+option(OMAWEB_DEVELOPER_BUILD "Build in the test hooks (never for release packages)" OFF)
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Core Network)
 qt_standard_project_setup(REQUIRES 6.5)
@@ -19,6 +22,7 @@ add_compile_definitions(QT_NO_KEYWORDS)
 # content filter's cache plan, command line, resident policy, single instance.
 add_library(omaweb_core STATIC
     src/core/address.cpp src/core/address.h
+    src/core/devbuild.h
     src/core/filtercache.cpp src/core/filtercache.h
     src/core/options.cpp src/core/options.h
     src/core/pagehelpers.cpp src/core/pagehelpers.h
@@ -28,6 +32,9 @@ add_library(omaweb_core STATIC
 )
 target_include_directories(omaweb_core PUBLIC src)
 target_link_libraries(omaweb_core PUBLIC Qt6::Core Qt6::Network)
+if(OMAWEB_DEVELOPER_BUILD)
+    target_compile_definitions(omaweb_core PUBLIC OMAWEB_DEVELOPER_BUILD)
+endif()
 
 if(OMAWEB_BUILD_APP)
     find_package(Qt6 6.5 REQUIRED COMPONENTS Gui Quick DBus)
@@ -37,6 +44,10 @@ if(OMAWEB_BUILD_APP)
     # which wpewebkit depends on anyway.
     pkg_check_modules(WPE REQUIRED IMPORTED_TARGET
         wpe-webkit-2.0>=2.54 wpe-platform-2.0 egl gio-2.0 libpsl)
+    # Developer builds seed cookies through libsoup (wpewebkit's own).
+    if(OMAWEB_DEVELOPER_BUILD)
+        pkg_check_modules(SOUP REQUIRED IMPORTED_TARGET libsoup-3.0)
+    endif()
 
     qt_add_executable(omaweb
         src/main.cpp
@@ -75,6 +86,9 @@ if(OMAWEB_BUILD_APP)
         OMAWEB_VERSION="${PROJECT_VERSION}"
         OMAWEB_DATADIR="${CMAKE_INSTALL_FULL_DATADIR}/omaweb")
     target_link_libraries(omaweb PRIVATE omaweb_core Qt6::Gui Qt6::Quick Qt6::DBus PkgConfig::WPE)
+    if(OMAWEB_DEVELOPER_BUILD)
+        target_link_libraries(omaweb PRIVATE PkgConfig::SOUP)
+    endif()
 
     install(TARGETS omaweb RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
     install(FILES data/rules.json data/rules.version data/README.md

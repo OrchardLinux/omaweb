@@ -51,7 +51,11 @@ jobs:
           rm -rf "$dest"
           mkdir -p "$dest/arch"
           cp pkgbuild/packages-recipe/source.json "$dest/"
+          # A developer build: the smoke test drives the browser through its
+          # test hooks (OMAWEB_SCREENSHOT, OMAWEB_TEST_COLLAPSE), which release
+          # builds leave out. Release packages are built from the recipe as is.
           sed -e "s/^_commit=.*/_commit=$commit/" -e "s/^sha256sums=.*/sha256sums=('SKIP')/" \
+            -e "s/-DOMAWEB_DEVELOPER_BUILD=OFF/-DOMAWEB_DEVELOPER_BUILD=ON/" \
             pkgbuild/packages-recipe/arch/PKGBUILD > "$dest/arch/PKGBUILD"
           # The archive GitHub would serve for this commit, made here: makepkg
           # takes a source that is already there instead of downloading it.

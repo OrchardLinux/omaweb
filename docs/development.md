@@ -12,13 +12,29 @@ Needs Qt 6.5 or newer (`qt6-base`, `qt6-declarative`), CMake, pkg-config and
 Without WPE (macOS), `-DOMAWEB_BUILD_APP=OFF` builds only the core and its
 tests.
 
+`-DOMAWEB_DEVELOPER_BUILD=ON` builds in the test hooks: the control socket
+(`--enable-control`, `--eval`, `--navigate`, `--info`), separate profiles
+(`--profile`, `--no-remote`), cookie seeds (`--seed-cookies`) and the
+`OMAWEB_*` engine switches used for measurements, and the test hooks CI's
+pictures need (`OMAWEB_SCREENSHOT`, `OMAWEB_SCREENSHOT_DELAY`,
+`OMAWEB_TEST_COLLAPSE`). Release packages never have them; without the
+option those switches read as unset and the command-line options are
+unknown.
+
+Every build honours four supported overrides: `OMAWEB_CONFIG_DIR` and
+`OMAWEB_DATA_DIR` (where settings and the browser's own data files live;
+the unit tests and a checkout run use them), `OMAWEB_IDLE_TRIM_MINUTES`
+(the default of `--idle-trim-minutes`) and `OMAWEB_RENDERER=software`
+(Qt Quick's software renderer for displays without usable OpenGL ES).
+
 ## CI and the package
 
 `pkgbuild/packages-recipe` is the recipe of OrchardLinux/packages'
 `packages/omaweb`. CI (`.github/workflows/build.yml`) builds it from each
 commit with that repository's builder (`ci/build-package`, the Arch Linux ARM
 containers it uses) for aarch64 and armv7h, which runs the unit tests, then
-installs the aarch64 package in a fresh container and starts it headless
+installs the aarch64 package (built as a developer build) in a fresh
+container and starts it headless
 (`ci/smoke-test`): any QML error fails, and pictures of the start screen, a
 page with an alert and an iPad-sized page are kept as the run's artifact.
 `OMAWEB_SCREENSHOT=FILE` (with `OMAWEB_SCREENSHOT_DELAY` seconds) is what

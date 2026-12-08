@@ -1,6 +1,7 @@
 // The browser process: windows, forwarded command lines, resident mode.
 #pragma once
 
+#include "core/devbuild.h"
 #include "core/options.h"
 #include "core/residentpolicy.h"
 #include "core/singleinstance.h"
@@ -26,12 +27,13 @@ class App : public QObject
     Q_PROPERTY(bool resident READ resident NOTIFY residentChanged)
     Q_PROPERTY(bool appMode READ appMode CONSTANT)
     Q_PROPERTY(QString appTitle READ appTitle CONSTANT)
-    // Tests (CI's pictures): OMAWEB_TEST_COLLAPSE=0..1 holds the phone bar
-    // at that point of its collapse; -1 (unset) leaves it to scrolling.
+    // Tests (CI's pictures, a developer build): OMAWEB_TEST_COLLAPSE=0..1
+    // holds the phone bar at that point of its collapse; -1 (unset) leaves
+    // it to scrolling.
     Q_PROPERTY(double testCollapse READ testCollapse CONSTANT)
 
 public:
-    App(QQmlEngine *engine, BrowserEngine *browser, QObject *parent = nullptr);
+    App(QQmlEngine *engine, BrowserEngine *browser, bool controlEnabled, QObject *parent = nullptr);
     static App *create(QQmlEngine *, QJSEngine *);
     static void setInstance(App *app);
 
@@ -47,13 +49,14 @@ public:
     static double testCollapse()
     {
         bool ok = false;
-        const double value = qEnvironmentVariable("OMAWEB_TEST_COLLAPSE").toDouble(&ok);
+        const double value = OMAWEB_DEV_SWITCH("OMAWEB_TEST_COLLAPSE").toDouble(&ok);
         return ok ? qBound(0.0, value, 1.0) : -1.0;
     }
 
     // Handles a command line, our own or a forwarded one, with the XDG
     // activation token of the launch it came from (empty: none).
-    SingleInstance::Reply handle(const QStringList &arguments, const QString &activationToken = {});
+    SingleInstance::Reply handle(const Options &options, const QString &activationToken);
+    void handleForwarded(const QStringList &arguments, const QString &token, SingleInstance::Respond respond);
 
     // The system is short of memory (GMemoryMonitor): hidden pages go.
     void memoryPressure() { m_policy.memoryPressure(); }
@@ -86,6 +89,7 @@ private:
 
     QQmlEngine *m_engine;
     BrowserEngine *m_browser;
+    const bool m_controlEnabled;
     ResidentPolicy m_policy;
     QPointer<QQuickWindow> m_main;
     QList<QPointer<QQuickWindow>> m_windows;
