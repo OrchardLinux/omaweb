@@ -164,6 +164,41 @@ QString BrowserEngine::profileCacheDir() const
     return m_profileSlug.isEmpty() ? base : base + QLatin1String("/apps/") + m_profileSlug;
 }
 
+// Site storage limits, as shares of the data directory's volume: one site
+// may keep a quarter of it (WebKit's default is 1 GiB, which a WebGL game's
+// cached assets outgrow), all sites half of it before WebKit evicts. Disk,
+// not memory; a 16 GB root keeps 8 GB for everything else.
+static constexpr double originStorageRatio = 0.25;
+static constexpr double totalStorageRatio = 0.5;
+
+static double storageRatio(const QByteArray &forced, double fallback)
+{
+    bool ok = false;
+    const double ratio = forced.toDouble(&ok);
+    return ok && ratio >= 0 && ratio <= 1 ? ratio : fallback;
+}
+
+// Stock WPE 2.54 creates the network session's data manager itself and
+// cannot pass it the ratios: there WebKit keeps its 1 GiB per site. A WPE
+// whose WebKitNetworkSession has the two properties (Orchard's wpewebkit
+// carries that patch) gets them at construction.
+static WebKitNetworkSession *createNetworkSession(const QString &data, const QString &cache)
+{
+    const QByteArray dataDir = QFile::encodeName(data);
+    const QByteArray cacheDir = QFile::encodeName(cache);
+    auto *sessionClass = G_OBJECT_CLASS(g_type_class_ref(WEBKIT_TYPE_NETWORK_SESSION));
+    const bool ratios = g_object_class_find_property(sessionClass, "origin-storage-ratio")
+        && g_object_class_find_property(sessionClass, "total-storage-ratio");
+    g_type_class_unref(sessionClass);
+    if (!ratios)
+        return webkit_network_session_new(dataDir.constData(), cacheDir.constData());
+    return WEBKIT_NETWORK_SESSION(g_object_new(WEBKIT_TYPE_NETWORK_SESSION,
+        "data-directory", dataDir.constData(), "cache-directory", cacheDir.constData(),
+        // Developer builds: OMAWEB_ORIGIN_STORAGE_RATIO, OMAWEB_TOTAL_STORAGE_RATIO.
+        "origin-storage-ratio", storageRatio(OMAWEB_DEV_SWITCH("OMAWEB_ORIGIN_STORAGE_RATIO"), originStorageRatio),
+        "total-storage-ratio", storageRatio(OMAWEB_DEV_SWITCH("OMAWEB_TOTAL_STORAGE_RATIO"), totalStorageRatio), nullptr));
+}
+
 void BrowserEngine::prepare()
 {
     if (m_session)
@@ -176,7 +211,7 @@ void BrowserEngine::prepare()
     const QString cache = profileCacheDir();
     QDir().mkpath(data);
     QDir().mkpath(cache);
-    m_session = webkit_network_session_new(QFile::encodeName(data).constData(), QFile::encodeName(cache).constData());
+    m_session = createNetworkSession(data, cache);
 #ifdef OMAWEB_DEVELOPER_BUILD
     if (const QString seed = qEnvironmentVariable("OMAWEB_SEED_COOKIES"); !seed.isEmpty())
         seedCookies(webkit_network_session_get_cookie_manager(m_session), seed);

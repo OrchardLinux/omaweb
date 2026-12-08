@@ -609,6 +609,16 @@ static void applyDeveloperSwitches(WebKitSettings *settings)
 }
 #endif
 
+static void enableFeatures(WebKitSettings *settings, std::initializer_list<const char *> identifiers)
+{
+    WebKitFeatureList *features = webkit_settings_get_all_features();
+    for (const char *identifier : identifiers) {
+        if (auto *feature = webkit_feature_list_find(features, identifier))
+            webkit_settings_set_feature_enabled(settings, feature, TRUE);
+    }
+    webkit_feature_list_unref(features);
+}
+
 void WebView::createWebView()
 {
     if (m_webView || !m_window)
@@ -635,6 +645,9 @@ void WebView::createWebView()
     webkit_settings_set_media_playback_requires_user_gesture(settings, !autoplay);
     webkit_settings_set_enable_media(settings, TRUE);
     webkit_settings_set_media_playback_allows_inline(settings, TRUE);
+    // navigator.storage: sites can see their quota (estimate) and ask to
+    // keep their data (persist), as games that cache large assets do.
+    enableFeatures(settings, {"StorageAPI", "StorageAPIEstimate"});
 #ifdef OMAWEB_DEVELOPER_BUILD
     applyDeveloperSwitches(settings);
 #endif
