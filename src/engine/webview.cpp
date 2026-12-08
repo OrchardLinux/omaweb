@@ -249,6 +249,8 @@ public:
             return true;
         }
 
+        if (cache)
+            collectExpired();
         GError *error = nullptr;
         void *image = wpe_buffer_import_to_egl_image(buffer, &error);
         auto *context = QOpenGLContext::currentContext();
@@ -1166,13 +1168,20 @@ QSGNode *WebView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
 
     if (engine->mode() == RenderMode::OpenGL) {
         auto *node = oldNode ? static_cast<FrameNode *>(oldNode) : new FrameNode;
-        node->collectExpired();
         if (source && WPE_IS_BUFFER_DMA_BUF(shown)) {
             const quint32 format = wpe_buffer_dma_buf_get_format(WPE_BUFFER_DMA_BUF(shown));
             const bool opaque = format == formatXRGB8888 || format == formatXBGR8888
                 || (m_allowOpaque && viewIsOpaque(wpeView()));
-            path = node->bindBuffer(shown, m_committed, m_window, bufferSize, opaque, m_cacheTextures, &problem)
-                ? QStringLiteral("gpu-dmabuf") : QStringLiteral("none");
+            if (node->bindBuffer(shown, m_committed, m_window, bufferSize, opaque, m_cacheTextures, &problem)) {
+                path = QStringLiteral("gpu-dmabuf");
+            } else {
+                // The node would go on sampling the previous frame, whose
+                // buffer goes back to WebKit once this frame counts as shown:
+                // drop it rather than draw from a buffer being rewritten.
+                delete node;
+                node = nullptr;
+                path = QStringLiteral("none");
+            }
         } else if (source && WPE_IS_BUFFER_SHM(shown)) {
             // Mixed: WebKit drew into shared memory, Qt draws with the GPU.
             // The pixels must be uploaded into a texture every frame.
@@ -1187,7 +1196,7 @@ QSGNode *WebView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
             if (problem.isEmpty())
                 problem = QStringLiteral("WebKit sent shared memory although a DRM device was given");
         }
-        if (node->texture())
+        if (node && node->texture())
             node->setRect(boundingRect());
         else {
             delete node;
