@@ -788,6 +788,81 @@ static void enableFeatures(WebKitSettings *settings, std::initializer_list<const
     webkit_feature_list_unref(features);
 }
 
+// A paused <video> leaving fullscreen through its media controls
+// (webkitExitFullscreen(), which rebuilds the player's rendering) has no new
+// frame for its rebuilt layer: the box stayed empty until playback resumed.
+// A quarter second after such an exit it is sought a step away (backwards,
+// clear of the end) and back to where it was paused; a seek to the time it
+// shows draws nothing. The position is noted while fullscreen: read at the
+// exit, it was the clip's end. Only a <video> that was itself the fullscreen
+// element is repaired (wrapper players keep their frame). Play, a new source,
+// a seek it did not make or a seek in progress stops the repair. A user script
+// in every frame, in an isolated world.
+static QByteArray fullscreenRestoreScript()
+{
+    static const char script[] =
+        "(() => {"
+        " const STEP = 0.25, SAME = 0.01;"
+        " let current = null, video = null, position = null, unwatch = null, cancel = null;"
+        " const listen = (target, types, handler, signal) => {"
+        "  for (const type of types)"
+        "   target.addEventListener(type, event => { if (event.isTrusted) handler(); }, { capture: true, signal });"
+        " };"
+        " const note = () => { position = video.paused && !video.ended && !video.seeking ? video.currentTime : null; };"
+        " const seekable = (video, time) => {"
+        "  for (let i = 0; i < video.seekable.length; ++i)"
+        "   if (video.seekable.start(i) <= time && time <= video.seekable.end(i)) return true;"
+        "  return false;"
+        " };"
+        " const restore = (video, position) => {"
+        "  const listening = new AbortController();"
+        "  let wrote = null, timer = 0;"
+        "  const stop = () => { clearTimeout(timer); listening.abort(); cancel = null; };"
+        "  const seek = time => { wrote = time; video.currentTime = time; };"
+        "  cancel = stop;"
+        "  listen(video, ['play', 'emptied'], stop, listening.signal);"
+        "  listen(video, ['seeking'], () => { if (wrote === null || Math.abs(video.currentTime - wrote) > SAME) stop(); }, listening.signal);"
+        "  listen(video, ['seeked'], () => {"
+        "   if (wrote === null || video.seeking || wrote === position) return stop();"
+        "   seek(position);"
+        "  }, listening.signal);"
+        "  timer = setTimeout(() => {"
+        "   const away = position >= STEP ? position - STEP : position + STEP;"
+        "   if (!video.isConnected || !video.paused || video.seeking"
+        "       || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA"
+        "       || (away > position && !(away + STEP <= video.duration))"
+        "       || !seekable(video, away) || !seekable(video, position)) return stop();"
+        "   seek(away);"
+        "  }, 250);"
+        " };"
+        " const changed = () => {"
+        "  const element = document.fullscreenElement || document.webkitFullscreenElement || null;"
+        "  if (element === current) return;"
+        "  if (cancel) cancel();"
+        "  if (unwatch) unwatch();"
+        "  const left = video, where = position;"
+        "  current = element;"
+        "  video = element instanceof HTMLVideoElement ? element : null;"
+        "  position = unwatch = null;"
+        "  if (video) {"
+        "   const watching = new AbortController();"
+        "   unwatch = () => watching.abort();"
+        "   listen(video, ['seeking', 'emptied'], () => { position = null; }, watching.signal);"
+        "   listen(video, ['pause', 'play', 'seeked', 'ended'], note, watching.signal);"
+        "   note();"
+        "  }"
+        "  if (!element && left && where !== null && !left.seeking) restore(left, where);"
+        " };"
+        " listen(window, ['fullscreenchange', 'webkitfullscreenchange'], changed);"
+        " listen(window, ['pagehide'], () => {"
+        "  if (cancel) cancel();"
+        "  if (unwatch) unwatch();"
+        "  current = video = position = unwatch = null;"
+        " });"
+        "})();";
+    return QByteArray(script);
+}
+
 // Only while video packages are missing (nothing is injected otherwise):
 // the first media element that fails to decode tells the user which
 // packages to install, once per launch. Network and missing-file errors
@@ -876,6 +951,14 @@ void WebView::createWebView()
     m_pageCacheDefault = pageCache == "1" || (pageCache != "0" && !BrowserEngine::lowMemoryDevice());
 
     m_contentManager = webkit_user_content_manager_new();
+    // The paused-video repair after fullscreen (fullscreenRestoreScript).
+    {
+        static const QByteArray source = fullscreenRestoreScript();
+        WebKitUserScript *script = webkit_user_script_new_for_world(source.constData(), WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
+            WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, "omaweb", nullptr, nullptr);
+        webkit_user_content_manager_add_script(m_contentManager, script);
+        webkit_user_script_unref(script);
+    }
     if (!BrowserEngine::missingMediaPackages().isEmpty())
         watchForMedia();
     WebKitWebsitePolicies *policies = webkit_website_policies_new_with_policies("autoplay", autoplay ? WEBKIT_AUTOPLAY_ALLOW : WEBKIT_AUTOPLAY_DENY, nullptr);
@@ -973,7 +1056,6 @@ void WebView::connectSignals()
     }), this);
     g_signal_connect(m_webView, "leave-fullscreen", G_CALLBACK(+[](WebKitWebView *, WebView *self) -> gboolean {
         self->setPageFullscreen(false);
-        self->redrawPausedVideos();
         return FALSE;
     }), this);
     g_signal_connect(m_webView, "decide-policy", G_CALLBACK(onDecidePolicy), this);
@@ -1126,25 +1208,6 @@ void WebView::geometryChange(const QRectF &newGeometry, const QRectF &oldGeometr
     updateSurfaceGeometry();
     if (newGeometry.size() != oldGeometry.size())
         updateSize();
-}
-
-// WebKit rebuilds a video's layer when the element leaves fullscreen, and a
-// paused video has no new frame to put in it: its box stayed empty until
-// playback resumed. Seeking a paused video to where it already is makes
-// WebKit present that frame again. An isolated script world, so the page
-// cannot replace what it calls; two animation frames, so the new layout is
-// in place.
-void WebView::redrawPausedVideos()
-{
-    if (!m_webView)
-        return;
-    static const char script[] =
-        "requestAnimationFrame(() => requestAnimationFrame(() => {"
-        " for (const video of document.querySelectorAll('video'))"
-        "  if (video.paused && !video.seeking && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA)"
-        "   video.currentTime = video.currentTime;"
-        "}));";
-    webkit_web_view_evaluate_javascript(m_webView, script, -1, "omaweb", nullptr, nullptr, nullptr, nullptr);
 }
 
 // WebKit's screen follows the window's: the screen it is on now, and that
