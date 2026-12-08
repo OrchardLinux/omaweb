@@ -12,6 +12,9 @@
 
 #include <libdrm/drm_fourcc.h>
 
+#include <QDeadlineTimer>
+#include <QOpenGLContext>
+#include <QOpenGLFunctions>
 #include <QByteArray>
 #include <QList>
 #include <QStringView>
@@ -198,6 +201,7 @@ struct FenceFunctions {
     PFNEGLCREATESYNCKHRPROC create;
     PFNEGLWAITSYNCKHRPROC wait;
     PFNEGLDESTROYSYNCKHRPROC destroy;
+    PFNEGLDUPNATIVEFENCEFDANDROIDPROC dup;
 };
 
 const FenceFunctions &fences()
@@ -205,7 +209,8 @@ const FenceFunctions &fences()
     static const FenceFunctions functions{
         reinterpret_cast<PFNEGLCREATESYNCKHRPROC>(eglGetProcAddress("eglCreateSyncKHR")),
         reinterpret_cast<PFNEGLWAITSYNCKHRPROC>(eglGetProcAddress("eglWaitSyncKHR")),
-        reinterpret_cast<PFNEGLDESTROYSYNCKHRPROC>(eglGetProcAddress("eglDestroySyncKHR"))
+        reinterpret_cast<PFNEGLDESTROYSYNCKHRPROC>(eglGetProcAddress("eglDestroySyncKHR")),
+        reinterpret_cast<PFNEGLDUPNATIVEFENCEFDANDROIDPROC>(eglGetProcAddress("eglDupNativeFenceFDANDROID"))
     };
     return functions;
 }
@@ -242,14 +247,20 @@ bool omaweb::waitForRenderingFence(WPEBuffer *buffer)
             if (sync != EGL_NO_SYNC_KHR) {
                 ready = fences().wait(display, sync, 0) == EGL_TRUE;
                 fences().destroy(display, sync);
+            } else {
+                close(copy);
             }
         }
     }
     if (!ready) {
+        // Without a GPU-side wait the render thread waits, but never without
+        // bound: a fence still pending after a second leaves the frame
+        // undrawn (the fence goes back to the buffer for the next try).
         pollfd fence{fd, POLLIN, 0};
+        QDeadlineTimer deadline(1000);
         int result;
         do {
-            result = poll(&fence, 1, -1);
+            result = poll(&fence, 1, int(qMax<qint64>(0, deadline.remainingTime())));
         } while (result < 0 && errno == EINTR);
         ready = result > 0 && (fence.revents & POLLIN) && !(fence.revents & POLLERR);
     }
@@ -258,6 +269,23 @@ bool omaweb::waitForRenderingFence(WPEBuffer *buffer)
     else
         wpe_buffer_set_rendering_fence(buffer, fd);
     return ready;
+}
+
+int omaweb::createReleaseFence()
+{
+    const EGLDisplay display = eglGetCurrentDisplay();
+    auto *context = QOpenGLContext::currentContext();
+    if (display == EGL_NO_DISPLAY || !context || !fences().create || !fences().destroy || !fences().dup)
+        return -1;
+    const EGLint attrs[] = {EGL_SYNC_NATIVE_FENCE_FD_ANDROID, EGL_NO_NATIVE_FENCE_FD_ANDROID, EGL_NONE};
+    const EGLSyncKHR sync = fences().create(display, EGL_SYNC_NATIVE_FENCE_ANDROID, attrs);
+    if (sync == EGL_NO_SYNC_KHR)
+        return -1;
+    // The fence's fd exists once the commands before it are flushed.
+    context->functions()->glFlush();
+    const int fd = fences().dup(display, sync);
+    fences().destroy(display, sync);
+    return fd >= 0 ? fd : -1;
 }
 
 static void omawebDisplayFinalize(GObject *object)

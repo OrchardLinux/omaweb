@@ -61,6 +61,10 @@ WPEDisplay *createDisplay(RenderMode mode, void *eglDisplay, QString *error);
 // Queue the producer fence on the current render context before sampling.
 bool waitForRenderingFence(WPEBuffer *buffer);
 
+// A native fence for the GPU work submitted so far on the current context
+// (the frame that sampled WebKit's buffers), or -1 without fence support.
+int createReleaseFence();
+
 RenderMode displayMode(WPEDisplay *display);
 // Whether WebKit was given a DRM device (and so can send DMA-BUFs), and if
 // not, why not.
