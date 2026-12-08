@@ -98,22 +98,16 @@ int main(int argc, char **argv)
     QGuiApplication::setApplicationDisplayName(displayTitle);
     QGuiApplication::setDesktopFileName(options->appId.isEmpty() ? QStringLiteral("org.orchardlinux.omaweb") : options->appId);
 
-    // Give each --app-id its own persistent cookies/session and config unless
-    // the caller explicitly overrode OMAWEB_DATA_DIR / OMAWEB_CONFIG_DIR.
-    if (!appSlug.isEmpty()) {
-        if (qEnvironmentVariableIsEmpty("OMAWEB_DATA_DIR")) {
-            const QString dataDir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
-                + QStringLiteral("/omaweb/apps/") + appSlug;
-            qputenv("OMAWEB_DATA_DIR", dataDir.toUtf8());
-        }
-        if (qEnvironmentVariableIsEmpty("OMAWEB_CONFIG_DIR")) {
-            const QString configDir = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)
-                + QStringLiteral("/omaweb/apps/") + appSlug;
-            qputenv("OMAWEB_CONFIG_DIR", configDir.toUtf8());
-        }
+    // Give each --app-id its own per-user config directory unless explicitly
+    // overridden. Installed assets (rules.json) remain under OMAWEB_DATA_DIR;
+    // cookies/cache isolation is handled by BrowserEngine's profileSlug.
+    if (!appSlug.isEmpty() && qEnvironmentVariableIsEmpty("OMAWEB_CONFIG_DIR")) {
+        const QString configDir = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)
+            + QStringLiteral("/omaweb/apps/") + appSlug;
+        qputenv("OMAWEB_CONFIG_DIR", configDir.toUtf8());
     }
 
-    omaweb::BrowserEngine browser;
+    omaweb::BrowserEngine browser(appSlug);
     QQmlApplicationEngine engine;
     engine.addImageProvider(QStringLiteral("fileicons"), new omaweb::FileIcons);
     omaweb::App omawebApp(&engine, &browser);

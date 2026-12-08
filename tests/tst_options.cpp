@@ -65,7 +65,12 @@ private Q_SLOTS:
         QVERIFY(b);
         QVERIFY(b->appMode);
         QCOMPARE(b->target(), QString("https://example.com"));
-        QCOMPARE(b->appSlug(), QString("my-app-"));
+        QCOMPARE(b->appSlug(), QString("my-app"));
+
+        // --app without --app-id must be rejected so it cannot share the browser socket.
+        QVERIFY(!parseOptions({"--app", "https://example.com"}, &error));
+        QVERIFY(error.contains("--app-id"));
+        QVERIFY(!parseOptions({"--app=https://example.com"}, &error));
 
         QVERIFY(!parseOptions({"--app-id"}, &error));
         QVERIFY(!parseOptions({"--app-id", "!!!"}, &error));

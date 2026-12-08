@@ -15,6 +15,8 @@ QString Options::appSlug() const
         else if (!slug.isEmpty() && slug.back() != QLatin1Char('-'))
             slug.append(QLatin1Char('-'));
     }
+    while (slug.endsWith(QLatin1Char('-')))
+        slug.chop(1);
     return slug;
 }
 
@@ -112,6 +114,11 @@ std::optional<Options> parseOptions(const QStringList &arguments, QString *error
             return std::nullopt;
         }
     }
+    if (!options.help && options.appMode && options.appSlug().isEmpty()) {
+        if (error)
+            *error = QStringLiteral("--app requires --app-id");
+        return std::nullopt;
+    }
     return options;
 }
 
@@ -126,7 +133,7 @@ QString usageText()
         "  --hidden                 Start hidden (implies --resident)\n"
         "  --idle-trim-minutes N    Stop the hidden page process after N minutes (0=off, default 5)\n"
         "  --new-window             Open a new window in the running instance\n"
-        "  --app [URL]              Run as a chromeless web app\n"
+        "  --app [URL]              Run as a chromeless web app (requires --app-id)\n"
         "  --app-id ID              Desktop/profile id for an isolated web app instance\n"
         "  --title NAME             Window display name (default: Omaweb)\n"
         "  --ping                   Exit 0 when a primary instance is ready, 1 otherwise\n"
