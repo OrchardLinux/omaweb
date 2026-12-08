@@ -737,6 +737,28 @@ static void enableFeatures(WebKitSettings *settings, std::initializer_list<const
     webkit_feature_list_unref(features);
 }
 
+// Only while video packages are missing (nothing is injected otherwise):
+// the first media element that fails to play tells the user which packages
+// to install, once per launch.
+void WebView::watchForMedia()
+{
+    static const char script[] =
+        "document.addEventListener('error', event => {"
+        " if (event.target instanceof HTMLMediaElement) window.webkit.messageHandlers.omawebMedia.postMessage('error');"
+        " }, true);";
+    webkit_user_content_manager_register_script_message_handler(m_contentManager, "omawebMedia", nullptr);
+    g_signal_connect(m_contentManager, "script-message-received::omawebMedia",
+        G_CALLBACK(+[](WebKitUserContentManager *, JSCValue *, WebView *self) {
+            static bool told = false;
+            if (!std::exchange(told, true))
+                Q_EMIT self->mediaPluginsMissing(BrowserEngine::missingMediaPackages());
+        }), this);
+    WebKitUserScript *watch = webkit_user_script_new(script, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
+        WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, nullptr, nullptr);
+    webkit_user_content_manager_add_script(m_contentManager, watch);
+    webkit_user_script_unref(watch);
+}
+
 void WebView::createWebView()
 {
     if (m_webView || !m_window)
@@ -763,6 +785,9 @@ void WebView::createWebView()
     webkit_settings_set_media_playback_requires_user_gesture(settings, !autoplay);
     webkit_settings_set_enable_media(settings, TRUE);
     webkit_settings_set_media_playback_allows_inline(settings, TRUE);
+    // Streaming sites pick formats through Media Source and Media Capabilities.
+    webkit_settings_set_enable_mediasource(settings, TRUE);
+    webkit_settings_set_enable_media_capabilities(settings, TRUE);
     // navigator.storage: sites can see their quota (estimate) and ask to
     // keep their data (persist), as games that cache large assets do.
     enableFeatures(settings, {"StorageAPI", "StorageAPIEstimate"});
@@ -773,6 +798,8 @@ void WebView::createWebView()
     m_pageCacheDefault = pageCache == "1" || (pageCache != "0" && !BrowserEngine::lowMemoryDevice());
 
     m_contentManager = webkit_user_content_manager_new();
+    if (!BrowserEngine::missingMediaPackages().isEmpty())
+        watchForMedia();
     WebKitWebsitePolicies *policies = webkit_website_policies_new_with_policies("autoplay", autoplay ? WEBKIT_AUTOPLAY_ALLOW : WEBKIT_AUTOPLAY_DENY, nullptr);
 
     m_webView = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW,

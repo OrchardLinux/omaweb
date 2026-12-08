@@ -198,6 +198,9 @@ Q_SIGNALS:
     // kind: "location", "notifications", "camera", "microphone" or
     // "camera-microphone".
     void permissionRequested(const QString &kind, const QString &host);
+    // A media element failed while optional video packages are missing
+    // (their names); once per launch.
+    void mediaPluginsMissing(const QStringList &packages);
     void permissionClosed();
     void linkMenuRequested(const QString &uri);
     // A one-finger drag (or the wheel) went 16 pt further one way: +1 the
@@ -248,6 +251,7 @@ private:
     void applyJavaScriptFor(const QString &host);
     void frameShown();
     void releaseFrameBuffers();
+    void watchForMedia();
     void setRenderPath(const QString &path, const QString &problem = {});
     void sendKey(QKeyEvent *event, bool press);
 

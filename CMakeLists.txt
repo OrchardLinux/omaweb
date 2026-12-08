@@ -84,7 +84,8 @@ if(OMAWEB_BUILD_APP)
     target_include_directories(omaweb PRIVATE src src/engine)
     target_compile_definitions(omaweb PRIVATE
         OMAWEB_VERSION="${PROJECT_VERSION}"
-        OMAWEB_DATADIR="${CMAKE_INSTALL_FULL_DATADIR}/omaweb")
+        OMAWEB_DATADIR="${CMAKE_INSTALL_FULL_DATADIR}/omaweb"
+        OMAWEB_GST_PLUGIN_DIR="${CMAKE_INSTALL_FULL_LIBDIR}/gstreamer-1.0")
     target_link_libraries(omaweb PRIVATE omaweb_core Qt6::Gui Qt6::Quick Qt6::DBus Qt6::Svg PkgConfig::WPE)
     if(OMAWEB_DEVELOPER_BUILD)
         target_link_libraries(omaweb PRIVATE PkgConfig::SOUP)

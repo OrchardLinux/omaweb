@@ -57,6 +57,10 @@ public:
     // /usr/share/omaweb, or OMAWEB_DATA_DIR (running from a checkout).
     static QString dataDir();
 
+    // The optional video packages (the recipe's optdepends) that are not
+    // installed, each found by one of its GStreamer plugins; read once.
+    static QStringList missingMediaPackages();
+
     // Graphics defaults for small devices, set in the environment before Qt
     // and WebKit read it.
     static void configureGraphicsEnvironment(bool software);

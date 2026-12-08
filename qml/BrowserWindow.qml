@@ -137,5 +137,6 @@ Window {
         function onAuthenticationRequested(host, realm, retry) { popupLoader.popup().showAuthentication(host, realm, retry) }
         function onFileChooserRequested(accept, multiple, recent) { popupLoader.popup().showFileChooser(accept, multiple, recent) }
         function onPermissionRequested(kind, host) { popupLoader.popup().showPermission(kind, host) }
+        function onMediaPluginsMissing(packages) { popupLoader.popup().showMediaPlugins(packages) }
     }
 }
