@@ -7,6 +7,7 @@
 #include "linux-drm-syncobj-client-protocol.h"
 #include "viewporter-client-protocol.h"
 
+#include <QDeadlineTimer>
 #include <QGuiApplication>
 #include <QQuickWindow>
 #include <QSocketNotifier>
@@ -17,6 +18,7 @@
 
 #include <climits>
 #include <fcntl.h>
+#include <poll.h>
 #include <sys/eventfd.h>
 #include <cstring>
 #include <unistd.h>
@@ -148,15 +150,20 @@ WaylandDisplay::~WaylandDisplay()
 
 wl_buffer *WaylandDisplay::importBuffer(WPEBufferDMABuf *buffer) const
 {
+    const auto modifier = wpe_buffer_dma_buf_get_modifier(buffer);
+    const QByteArray configuration = QByteArray::number(wpe_buffer_dma_buf_get_format(buffer)) + ':'
+        + QByteArray::number(qulonglong(modifier)) + ':' + QByteArray::number(wpe_buffer_dma_buf_get_n_planes(buffer));
+    if (failedImports.contains(configuration))
+        return nullptr;
     // create_immed can terminate the Wayland connection on import failure.
     // Wait only on a pool miss, on a private queue so this cannot reenter Qt
-    // or WebKit. Cached buffers and frame/release events use Qt's main queue.
+    // or WebKit, and for a second at most: the GUI thread waits here.
+    // Cached buffers and frame/release events use Qt's main queue.
     auto *queue = wl_display_create_queue(display);
     auto *wrapper = static_cast<zwp_linux_dmabuf_v1 *>(wl_proxy_create_wrapper(dmabuf));
     wl_proxy_set_queue(reinterpret_cast<wl_proxy *>(wrapper), queue);
     auto *params = zwp_linux_dmabuf_v1_create_params(wrapper);
     wl_proxy_wrapper_destroy(wrapper);
-    const auto modifier = wpe_buffer_dma_buf_get_modifier(buffer);
     for (guint i = 0; i < wpe_buffer_dma_buf_get_n_planes(buffer); ++i) {
         zwp_linux_buffer_params_v1_add(params, wpe_buffer_dma_buf_get_fd(buffer, i), i,
             wpe_buffer_dma_buf_get_offset(buffer, i), wpe_buffer_dma_buf_get_stride(buffer, i),
@@ -170,9 +177,26 @@ wl_buffer *WaylandDisplay::importBuffer(WPEBufferDMABuf *buffer) const
     zwp_linux_buffer_params_v1_add_listener(params, &listener, &result);
     zwp_linux_buffer_params_v1_create(params, wpe_buffer_get_width(WPE_BUFFER(buffer)),
         wpe_buffer_get_height(WPE_BUFFER(buffer)), wpe_buffer_dma_buf_get_format(buffer), 0);
-    while (!result.done && wl_display_dispatch_queue(display, queue) >= 0) {}
+    QDeadlineTimer deadline(1000);
+    while (!result.done && wl_display_dispatch_queue_pending(display, queue) >= 0 && !result.done) {
+        if (wl_display_prepare_read_queue(display, queue) != 0)
+            continue; // events arrived meanwhile: dispatch them first
+        wl_display_flush(display);
+        pollfd pfd{wl_display_get_fd(display), POLLIN, 0};
+        const int ready = poll(&pfd, 1, int(qMax<qint64>(0, deadline.remainingTime())));
+        if (ready <= 0) {
+            wl_display_cancel_read(display);
+            if (ready == 0 || errno != EINTR)
+                break;
+            continue;
+        }
+        if (wl_display_read_events(display) < 0)
+            break;
+    }
     if (result.buffer)
         wl_proxy_set_queue(reinterpret_cast<wl_proxy *>(result.buffer), nullptr);
+    else
+        failedImports.insert(configuration);
     zwp_linux_buffer_params_v1_destroy(params);
     wl_event_queue_destroy(queue);
     return result.buffer;
@@ -326,8 +350,8 @@ struct WaylandSubsurface::Buffer {
             QObject::connect(remapWait.get(), &QSocketNotifier::activated, remapWait.get(), [this] {
                 remapWait.reset();
                 wpe_buffer_set_release_fence(held, -1);
-                if (owner && owner->m_waitingForRelease)
-                    owner->attach(nullptr, 0);
+                if (owner && owner->m_waitingForRelease && !owner->attach(nullptr, 0))
+                    owner->finishFrame();
             });
         }
         return false;
@@ -343,20 +367,36 @@ struct WaylandSubsurface::Buffer {
         wl_buffer_add_listener(proxy, &listener, this);
     }
 
-    bool prepareImplicit(WaylandDisplay &display)
+    // Ready, or the rendering fence still pending (its fd, to wait on), or
+    // failed (-2: no proxy for implicit sync, or the producer failed).
+    int prepareImplicit(WaylandDisplay &display)
     {
         if (explicitProxy) {
             // Late wl_buffer.release events from an explicit commit must
             // never release an implicit submission of the same pixels.
             auto *replacement = display.importBuffer(WPE_BUFFER_DMA_BUF(held));
             if (!replacement)
-                return false;
+                return -2;
             wl_buffer_destroy(proxy);
             proxy = replacement;
             explicitProxy = false;
             listen();
         }
-        return waitForRenderingFence(held, false);
+        const int fence = wpe_buffer_get_rendering_fence(held);
+        if (fence < 0)
+            return -1;
+        pollfd pfd{fence, POLLIN, 0};
+        int ready;
+        do {
+            ready = poll(&pfd, 1, 0);
+        } while (ready < 0 && errno == EINTR);
+        if (ready > 0 && (pfd.revents & (POLLERR | POLLNVAL)))
+            return -2;
+        if (ready > 0) {
+            close(wpe_buffer_take_rendering_fence(held));
+            return -1;
+        }
+        return fence;
     }
 
     void releaseIfIdle()
@@ -375,9 +415,10 @@ struct WaylandSubsurface::Buffer {
     void completed()
     {
         busy = false;
-        if (owner && owner->m_waitingForRelease)
-            owner->attach(nullptr, 0);
-        else
+        if (owner && owner->m_waitingForRelease) {
+            if (!owner->attach(nullptr, 0))
+                owner->finishFrame();
+        } else
             releaseIfIdle();
     }
 
@@ -385,7 +426,18 @@ struct WaylandSubsurface::Buffer {
 };
 
 WaylandSubsurface::WaylandSubsurface(WaylandDisplay &display, WPEView *view)
-    : m_display(display), m_view(view) {}
+    : m_display(display), m_view(view)
+{
+    m_fenceDeadline.setSingleShot(true);
+    m_fenceDeadline.setInterval(1000);
+    connect(&m_fenceDeadline, &QTimer::timeout, this, [this] {
+        // WebKit's producer never finished: show nothing, but acknowledge so
+        // that WebKit renders the next frame.
+        qWarning("omaweb: rendering fence pending for a second, dropping the frame");
+        dropFence();
+        finishFrame();
+    });
+}
 
 WaylandSubsurface::~WaylandSubsurface()
 {
@@ -439,8 +491,8 @@ void WaylandSubsurface::map()
     if (m_current) {
         if (m_current->busy)
             m_waitingForRelease = true;
-        else
-            attach(nullptr, 0);
+        else if (!attach(nullptr, 0))
+            finishFrame();
     }
 }
 
@@ -466,6 +518,7 @@ void WaylandSubsurface::setAbove(bool above)
 void WaylandSubsurface::unmap()
 {
     m_waitingForRelease = false;
+    dropFence();
     if (m_surface) {
         wl_surface_attach(m_surface, nullptr, 0, 0);
         wl_surface_commit(m_surface);
@@ -512,20 +565,20 @@ void WaylandSubsurface::updateGeometry()
     wl_surface_commit(m_parent);
 }
 
-bool WaylandSubsurface::present(WPEBufferDMABuf *buffer, const WPERectangle *damage, guint n, bool opaque)
+WaylandSubsurface::Present WaylandSubsurface::present(WPEBufferDMABuf *buffer, const WPERectangle *damage, guint n, bool opaque)
 {
     static const GQuark key = g_quark_from_static_string("omaweb-wl-buffer");
     auto *entry = static_cast<Buffer *>(g_object_get_qdata(G_OBJECT(buffer), key));
     if (!entry) {
         auto *proxy = m_display.importBuffer(buffer);
         if (!proxy)
-            return false;
+            return Present::Failed;
         entry = new Buffer{proxy};
         entry->listen();
         g_object_set_qdata_full(G_OBJECT(buffer), key, entry, [](gpointer data) { delete static_cast<Buffer *>(data); });
     }
     if (entry->held)
-        return false;
+        return Present::Failed;
     if (!m_surface)
         map();
     const bool first = !m_current;
@@ -541,11 +594,21 @@ bool WaylandSubsurface::present(WPEBufferDMABuf *buffer, const WPERectangle *dam
         if (m_surface)
             setOpaqueRegion();
     }
-    if (m_surface)
-        attach(damage, first ? 0 : n);
-    else
+    if (!m_surface) {
         finishFrame();
-    return true;
+        return Present::Hidden;
+    }
+    if (!attach(damage, first ? 0 : n)) {
+        // Nothing was committed or acknowledged: hand the frame back to the
+        // caller, which shows it another way and releases it then.
+        m_current = nullptr;
+        m_needsAck = false;
+        entry->owner = nullptr;
+        g_clear_object(&entry->view);
+        g_clear_object(&entry->held);
+        return Present::Failed;
+    }
+    return Present::Submitted;
 }
 
 void WaylandSubsurface::setOpaqueRegion()
@@ -560,19 +623,24 @@ void WaylandSubsurface::setOpaqueRegion()
         wl_region_destroy(region);
 }
 
-void WaylandSubsurface::attach(const WPERectangle *damage, guint n)
+bool WaylandSubsurface::attach(const WPERectangle *damage, guint n)
 {
     m_waitingForRelease = !m_current->canReattach();
     if (m_waitingForRelease)
-        return;
+        return true;
     if (m_syncSurface && !m_current->submitExplicit(m_display, m_syncSurface)) {
         qWarning("omaweb: DRM syncobj submission failed, waiting for rendering fences on this subsurface");
         wp_linux_drm_syncobj_surface_v1_destroy(std::exchange(m_syncSurface, nullptr));
         m_syncFailed = true;
     }
-    if (!m_syncSurface && !m_current->prepareImplicit(m_display)) {
-        finishFrame();
-        return;
+    if (!m_syncSurface) {
+        const int fence = m_current->prepareImplicit(m_display);
+        if (fence == -2)
+            return false;
+        if (fence >= 0) {
+            waitForFence(fence);
+            return true;
+        }
     }
     m_current->busy = true;
     wl_surface_attach(m_surface, m_current->proxy, 0, 0);
@@ -591,6 +659,25 @@ void WaylandSubsurface::attach(const WPERectangle *damage, guint n)
         screenFrameRequested(wpe_view_get_display(m_view));
     }
     wl_surface_commit(m_surface);
+    return true;
+}
+
+void WaylandSubsurface::waitForFence(int fd)
+{
+    dropFence();
+    m_fenceWait = std::make_unique<QSocketNotifier>(fd, QSocketNotifier::Read);
+    connect(m_fenceWait.get(), &QSocketNotifier::activated, this, [this] {
+        dropFence();
+        if (m_current && m_surface && !attach(nullptr, 0))
+            finishFrame(); // the producer failed: acknowledge, show nothing new
+    });
+    m_fenceDeadline.start();
+}
+
+void WaylandSubsurface::dropFence()
+{
+    m_fenceDeadline.stop();
+    m_fenceWait.reset();
 }
 
 void WaylandSubsurface::finishFrame(std::optional<uint32_t> timestamp)

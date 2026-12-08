@@ -5,6 +5,9 @@
 #include <QObject>
 #include <QPointer>
 #include <QRect>
+#include <QSet>
+#include <QSocketNotifier>
+#include <QTimer>
 #include <memory>
 #include <optional>
 
@@ -37,6 +40,9 @@ public:
 private:
     friend class WaylandSubsurface;
     wl_buffer *importBuffer(WPEBufferDMABuf *) const;
+    // Format, modifier and plane count the compositor refused once: never
+    // asked again, those frames take the Qt path at once.
+    mutable QSet<QByteArray> failedImports;
     wl_display *display = nullptr; // Qt owns the connection
     wl_compositor *compositor = nullptr;
     wl_subcompositor *subcompositor = nullptr;
@@ -56,7 +62,11 @@ public:
     void setMapped(bool);
     void setAbove(bool);
     void clear();
-    bool present(WPEBufferDMABuf *, const WPERectangle *, guint, bool opaque);
+    // Submitted: the compositor shows it, acknowledged on its frame callback.
+    // Hidden: nothing is on screen, acknowledged at once. Failed: nothing was
+    // submitted or acknowledged; the caller shows the frame another way.
+    enum class Present { Submitted, Hidden, Failed };
+    Present present(WPEBufferDMABuf *, const WPERectangle *, guint, bool opaque);
 
 private:
     struct Buffer;
@@ -65,7 +75,10 @@ private:
     void updateGeometry();
     void setOpaqueRegion();
     void stack();
-    void attach(const WPERectangle *, guint);
+    // False when the frame could not be submitted (nothing committed).
+    bool attach(const WPERectangle *, guint);
+    void waitForFence(int fd);
+    void dropFence();
     void finishFrame(std::optional<uint32_t> timestamp = std::nullopt);
     void retireBuffer();
 
@@ -88,5 +101,10 @@ private:
     bool m_needsAck = false;
     bool m_opaque = false;
     bool m_above = false;
+    // The implicit-sync path waits for WebKit's rendering fence without
+    // blocking: the frame is attached when the fence signals, or given up
+    // after a second.
+    std::unique_ptr<QSocketNotifier> m_fenceWait;
+    QTimer m_fenceDeadline;
 };
 } // namespace omaweb

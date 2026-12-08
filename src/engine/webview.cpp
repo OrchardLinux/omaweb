@@ -1286,7 +1286,9 @@ bool WebView::renderBuffer(WPEBuffer *buffer, const WPERectangle *damage, guint 
         auto *dma = WPE_BUFFER_DMA_BUF(buffer);
         const auto format = wpe_buffer_dma_buf_get_format(dma);
         const bool opaque = format == formatXRGB8888 || format == formatXBGR8888 || (m_allowOpaque && viewIsOpaque(view));
-        if (m_subsurface->present(dma, damage, nDamage, opaque)) {
+        // On a failure nothing was submitted or acknowledged: the frame goes
+        // the Qt way below, after the subsurface is cleared.
+        if (m_subsurface->present(dma, damage, nDamage, opaque) != WaylandSubsurface::Present::Failed) {
             if (m_committed) {
                 // Switching from SHM: remove the old Qt node on this transition.
                 m_discardFrameNode = true;

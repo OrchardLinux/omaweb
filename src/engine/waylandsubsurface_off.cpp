@@ -19,6 +19,6 @@ void WaylandSubsurface::setGeometry(const QRectF &) { }
 void WaylandSubsurface::setMapped(bool) { }
 void WaylandSubsurface::setAbove(bool) { }
 void WaylandSubsurface::clear() { }
-bool WaylandSubsurface::present(WPEBufferDMABuf *, const WPERectangle *, guint, bool) { return false; }
+WaylandSubsurface::Present WaylandSubsurface::present(WPEBufferDMABuf *, const WPERectangle *, guint, bool) { return Present::Failed; }
 
 } // namespace omaweb
