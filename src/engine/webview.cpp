@@ -1099,6 +1099,12 @@ void WebView::setPageFullscreen(bool full)
     }
 }
 
+void WebView::exitFullscreen()
+{
+    if (m_pageFullscreen || (m_window && (m_window->windowStates() & Qt::WindowFullScreen)))
+        setFullscreen(false);
+}
+
 bool WebView::setFullscreen(bool full)
 {
     if (!m_window)
@@ -1664,11 +1670,20 @@ void WebView::sendKey(QKeyEvent *event, bool press)
 
 void WebView::keyPressEvent(QKeyEvent *event)
 {
+    // Escape belongs to the browser while a page is fullscreen, so a page
+    // that swallows it cannot keep the user in.
+    if (m_pageFullscreen && event->key() == Qt::Key_Escape) {
+        m_escapeTaken = true;
+        exitFullscreen();
+        return;
+    }
     sendKey(event, true);
 }
 
 void WebView::keyReleaseEvent(QKeyEvent *event)
 {
+    if (event->key() == Qt::Key_Escape && std::exchange(m_escapeTaken, false))
+        return;
     sendKey(event, false);
 }
 

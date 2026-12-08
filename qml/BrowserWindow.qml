@@ -83,6 +83,48 @@ Window {
         }
     }
 
+    // Fullscreen: the browser's own way out. The exit button shows for three
+    // seconds after the page goes fullscreen and again after a tap on the
+    // strip along the top edge; Escape works too (WebView).
+    Item {
+        id: fullscreenExit
+        property bool shown: false
+        anchors.fill: parent
+        visible: webPage.pageFullscreen
+        onVisibleChanged: if (visible) reveal()
+        function reveal() {
+            shown = true
+            exitHide.restart()
+        }
+        Timer {
+            id: exitHide
+            interval: 3000
+            onTriggered: fullscreenExit.shown = false
+        }
+        MouseArea {
+            anchors.left: parent.left
+            anchors.right: parent.right
+            height: 32
+            onClicked: fullscreenExit.reveal()
+        }
+        Rectangle {
+            visible: fullscreenExit.shown
+            x: parent.width - width - 12
+            y: 12
+            width: 40
+            height: 40
+            radius: 20
+            color: Theme.card
+            opacity: 0.85
+            GlyphButton {
+                anchors.centerIn: parent
+                icon: "x"
+                Accessible.name: qsTr("Leave fullscreen")
+                onClicked: webPage.exitFullscreen()
+            }
+        }
+    }
+
     BrowserBar {
         id: bar
         // Hidden in --app mode; a fullscreen video has the whole window.

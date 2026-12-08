@@ -133,6 +133,9 @@ public:
     Q_INVOKABLE void goForward();
     Q_INVOKABLE void reload();
     Q_INVOKABLE void stop();
+    // The browser's own way out of a page's fullscreen (its exit button,
+    // Escape): the window leaves fullscreen and WebKit follows.
+    Q_INVOKABLE void exitFullscreen();
     Q_INVOKABLE void reloadOrStop();
     Q_INVOKABLE void toggleJavaScript();
     // Saves the choice for every window and reloads open pages with it.
@@ -308,6 +311,7 @@ private:
     bool m_reloadWhenShown = false;
     WebKitUserScript *m_mediaWatch = nullptr;
     bool m_pageFullscreen = false;
+    bool m_escapeTaken = false;
     Qt::WindowStates m_beforeFullscreen = Qt::WindowNoState;
     bool m_pageCacheDefault = true;
 
