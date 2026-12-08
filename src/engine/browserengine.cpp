@@ -19,6 +19,7 @@
 #include <QSGRendererInterface>
 #include <QStandardPaths>
 
+#include <sys/statvfs.h>
 #include <unistd.h>
 
 namespace omaweb {
@@ -164,12 +165,31 @@ QString BrowserEngine::profileCacheDir() const
     return m_profileSlug.isEmpty() ? base : base + QLatin1String("/apps/") + m_profileSlug;
 }
 
-// Site storage limits, as shares of the data directory's volume: one site
-// may keep a quarter of it (WebKit's default is 1 GiB, which a WebGL game's
-// cached assets outgrow), all sites half of it before WebKit evicts. Disk,
-// not memory; a 16 GB root keeps 8 GB for everything else.
+// Site storage limits, as shares of the data directory's volume. One site
+// may keep up to a quarter of it (WebKit's default is 1 GiB, which a WebGL
+// game's cached assets outgrow). Above half of it in all, WebKit starts
+// evicting site data: that is an eviction threshold, not a reservation.
+// Neither grant may leave less than a tenth of the volume, and at least
+// 1 GiB, free: the shares shrink to the room that is left when the browser
+// starts. Disk, not memory.
 static constexpr double originStorageRatio = 0.25;
 static constexpr double totalStorageRatio = 0.5;
+
+// The largest share of the volume a grant may have without eating into the
+// free-space reserve, or -1 when the volume cannot be read.
+static double storageRoomRatio(const QString &directory)
+{
+    struct statvfs volume;
+    if (statvfs(QFile::encodeName(directory).constData(), &volume) != 0 || !volume.f_blocks)
+        return -1;
+    const double capacity = double(volume.f_blocks) * volume.f_frsize;
+    const double free = double(volume.f_bavail) * volume.f_frsize;
+    const double reserve = qMax(capacity / 10, double(qint64(1) << 30));
+    // A floor of 64 MiB, so a nearly full disk still lets sites keep a
+    // little (0 would turn site storage off altogether).
+    const double room = qMax(free - reserve, double(qint64(64) << 20));
+    return qMin(1.0, room / capacity);
+}
 
 static double storageRatio(const QByteArray &forced, double fallback)
 {
@@ -192,11 +212,17 @@ static WebKitNetworkSession *createNetworkSession(const QString &data, const QSt
     g_type_class_unref(sessionClass);
     if (!ratios)
         return webkit_network_session_new(dataDir.constData(), cacheDir.constData());
+    double origin = originStorageRatio;
+    double total = totalStorageRatio;
+    if (const double room = storageRoomRatio(data); room >= 0) {
+        origin = qMin(origin, room);
+        total = qMin(total, room);
+    }
     return WEBKIT_NETWORK_SESSION(g_object_new(WEBKIT_TYPE_NETWORK_SESSION,
         "data-directory", dataDir.constData(), "cache-directory", cacheDir.constData(),
         // Developer builds: OMAWEB_ORIGIN_STORAGE_RATIO, OMAWEB_TOTAL_STORAGE_RATIO.
-        "origin-storage-ratio", storageRatio(OMAWEB_DEV_SWITCH("OMAWEB_ORIGIN_STORAGE_RATIO"), originStorageRatio),
-        "total-storage-ratio", storageRatio(OMAWEB_DEV_SWITCH("OMAWEB_TOTAL_STORAGE_RATIO"), totalStorageRatio), nullptr));
+        "origin-storage-ratio", storageRatio(OMAWEB_DEV_SWITCH("OMAWEB_ORIGIN_STORAGE_RATIO"), origin),
+        "total-storage-ratio", storageRatio(OMAWEB_DEV_SWITCH("OMAWEB_TOTAL_STORAGE_RATIO"), total), nullptr));
 }
 
 void BrowserEngine::prepare()
