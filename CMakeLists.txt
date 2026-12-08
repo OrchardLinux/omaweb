@@ -11,6 +11,9 @@ option(OMAWEB_BUILD_APP "Build the browser (needs wpewebkit 2.54 with WPE Platfo
 option(OMAWEB_BUILD_TESTS "Build the unit tests" ON)
 # Test hooks: the control socket (--enable-control, --eval), separate profiles,
 # cookie seeds and the OMAWEB_* engine switches. Release builds leave them out.
+# Pages on a Wayland subsurface instead of Qt textures. It uses Qt's private
+# Wayland client API, so the browser must be rebuilt for every Qt release.
+option(OMAWEB_WAYLAND_SUBSURFACE "Present pages on a Wayland subsurface (Qt private API)" ON)
 option(OMAWEB_DEVELOPER_BUILD "Build in the test hooks (never for release packages)" OFF)
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Core Network)
@@ -51,6 +54,7 @@ if(OMAWEB_BUILD_APP)
     endif()
 
     qt_add_executable(omaweb
+        src/engine/waylandsubsurface.h
         src/main.cpp
         src/app.cpp src/app.h
         src/engine/browserengine.cpp src/engine/browserengine.h
@@ -60,6 +64,31 @@ if(OMAWEB_BUILD_APP)
         src/fileicons.cpp src/fileicons.h
         src/theme.cpp src/theme.h
     )
+    if(OMAWEB_WAYLAND_SUBSURFACE)
+        enable_language(C)
+        find_package(Qt6 6.5 REQUIRED COMPONENTS WaylandClientPrivate)
+        pkg_check_modules(WAYLAND REQUIRED IMPORTED_TARGET wayland-client libdrm)
+        pkg_check_modules(WAYLAND_PROTOCOLS REQUIRED wayland-protocols>=1.34)
+        pkg_get_variable(protocols_dir wayland-protocols pkgdatadir)
+        find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
+        target_sources(omaweb PRIVATE src/engine/waylandsubsurface.cpp)
+        target_link_libraries(omaweb PRIVATE Qt6::WaylandClientPrivate PkgConfig::WAYLAND)
+        function(wayland_protocol name xml)
+            set(header "${CMAKE_CURRENT_BINARY_DIR}/${name}-client-protocol.h")
+            set(code "${CMAKE_CURRENT_BINARY_DIR}/${name}-protocol.c")
+            add_custom_command(OUTPUT "${header}" "${code}"
+                COMMAND "${WAYLAND_SCANNER}" client-header "${xml}" "${header}"
+                COMMAND "${WAYLAND_SCANNER}" private-code "${xml}" "${code}"
+                DEPENDS "${xml}" VERBATIM)
+            target_sources(omaweb PRIVATE "${header}" "${code}")
+        endfunction()
+        wayland_protocol(linux-dmabuf "${protocols_dir}/unstable/linux-dmabuf/linux-dmabuf-unstable-v1.xml")
+        wayland_protocol(linux-drm-syncobj "${protocols_dir}/staging/linux-drm-syncobj/linux-drm-syncobj-v1.xml")
+        wayland_protocol(viewporter "${protocols_dir}/stable/viewporter/viewporter.xml")
+    else()
+        # Qt textures only; the probe finds no subsurface support.
+        target_sources(omaweb PRIVATE src/engine/waylandsubsurface_off.cpp)
+    endif()
     qt_add_qml_module(omaweb
         URI Omaweb
         VERSION 1.0
@@ -82,7 +111,7 @@ if(OMAWEB_BUILD_APP)
             qml/T.qml
     )
     qt_add_resources(omaweb "icons" PREFIX "/" FILES data/lucide.svg)
-    target_include_directories(omaweb PRIVATE src src/engine)
+    target_include_directories(omaweb PRIVATE src src/engine "${CMAKE_CURRENT_BINARY_DIR}")
     target_compile_definitions(omaweb PRIVATE
         OMAWEB_VERSION="${PROJECT_VERSION}"
         OMAWEB_DATADIR="${CMAKE_INSTALL_FULL_DATADIR}/omaweb"
