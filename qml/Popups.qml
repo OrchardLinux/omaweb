@@ -318,15 +318,17 @@ Item {
                 text: qsTr("Save image")
                 onClicked: { popups.page.saveUri(popups.menuUri); popups.close() }
             }
-            // page: choices for every window
+            // page: desktop pages for this site (remembered per host)
             MenuRow {
-                visible: popups.kind === "page"
+                visible: popups.kind === "page" && popups.page.siteHost !== ""
                 width: parent.width
                 icon: "globe"
                 text: qsTr("Desktop pages")
+                detail: qsTr("on %1").arg(popups.page.siteHost)
                 checked: popups.page.desktopPages
                 onClicked: { popups.page.setDesktopPages(!checked); popups.close() }
             }
+            // page: choices for every window
             MenuRow {
                 visible: popups.kind === "page" && popups.page.webGPUAvailable
                 width: parent.width

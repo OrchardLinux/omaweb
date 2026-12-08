@@ -53,6 +53,7 @@ public:
     WebKitUserContentFilter *compiledFilter() const;
     JavaScriptPrefs &javascript() { return m_javascript; }
     SitePermissions &permissions() { return m_permissions; }
+    DesktopPagesPrefs &desktopPagesPrefs() { return m_desktopPages; }
 
     // About 2 GiB of RAM or less: no back/forward page cache.
     static bool lowMemoryDevice();
@@ -68,12 +69,13 @@ public:
     // and WebKit read it.
     static void configureGraphicsEnvironment(bool software);
 
-    // Desktop or mobile pages: the user's choice in the page menu, else
-    // desktopPagesByDefault. The user agent follows.
+    // Desktop or mobile pages: the site's choice in the page menu, else the
+    // browser's default (the "desktop-pages" setting if there is one, else
+    // desktopPagesByDefault). The user agent follows.
     static bool desktopPagesByDefault(QQuickWindow *window);
-    bool desktopPages(QQuickWindow *window) const;
-    void setDesktopPages(bool desktop);
-    QByteArray userAgentForWindow(QQuickWindow *window) const;
+    bool desktopPagesDefault(QQuickWindow *window) const;
+    bool desktopPages(QQuickWindow *window, const QString &host) const;
+    QByteArray userAgentForWindow(QQuickWindow *window, const QString &host) const;
 
     // WebGPU: off unless the user turns it on in the page menu. Available
     // when this WebKit has the feature at all.
@@ -84,8 +86,6 @@ public:
 
 Q_SIGNALS:
     void filterChanged();
-    // The desktop pages choice changed: views take the new user agent.
-    void userAgentChanged();
     void webGPUChanged();
 #ifdef OMAWEB_DEVELOPER_BUILD
     void cookiesSeeded();
@@ -110,6 +110,10 @@ private:
     std::unique_ptr<FilterCache> m_filter;
     JavaScriptPrefs m_javascript;
     SitePermissions m_permissions;
+    DesktopPagesPrefs m_desktopPages;
+    // The "desktop-pages" setting, read once: nothing in the browser writes
+    // it (a change by hand applies at the next start).
+    std::optional<bool> m_desktopPagesSetting;
 };
 
 } // namespace omaweb

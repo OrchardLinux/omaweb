@@ -46,7 +46,8 @@ class WebView : public QQuickItem, public ViewSink
     Q_PROPERTY(bool canGoForward READ canGoForward NOTIFY historyChanged)
     // JavaScript on the current site (remembered per host).
     Q_PROPERTY(bool javascriptEnabled READ javascriptEnabled NOTIFY javascriptChanged)
-    // Desktop pages (the page menu): sites get the desktop user agent.
+    // Desktop pages on the current site (the page menu, remembered per
+    // host): the site gets the desktop user agent.
     Q_PROPERTY(bool desktopPages READ desktopPages NOTIFY desktopPagesChanged)
     // WebGPU (the page menu, experimental): shown only where WebKit has it.
     Q_PROPERTY(bool webGPUAvailable READ webGPUAvailable CONSTANT)
@@ -150,7 +151,7 @@ public:
     Q_INVOKABLE void exitFullscreen();
     Q_INVOKABLE void reloadOrStop();
     Q_INVOKABLE void toggleJavaScript();
-    // Saves the choice for every window and reloads open pages with it.
+    // Saves the choice for the current site and reloads this page with it.
     Q_INVOKABLE void setDesktopPages(bool desktop);
     Q_INVOKABLE bool setWebGPU(bool enabled);
     // Stop the page process (resident mode, memory pressure).
@@ -287,6 +288,7 @@ private:
     void applyPageCache();
     void applyFilter(const QString &host);
     void applyJavaScriptFor(const QString &host);
+    bool applyUserAgentFor(const QString &host);
     void frameShown();
     void releaseFrameBuffers();
     void watchForMedia();
@@ -328,6 +330,10 @@ private:
     bool m_filterSuspended = false;
     QString m_filterHost;
     bool m_reloadWhenShown = false;
+    // The navigation in progress goes through the history (no restart for
+    // its user agent), or was restarted for it already (at most once).
+    bool m_historyNavigation = false;
+    bool m_userAgentRestarted = false;
     WebKitUserScript *m_mediaWatch = nullptr;
     std::unique_ptr<WaylandSubsurface> m_subsurface;
     bool m_subsurfaceActive = false;

@@ -475,19 +475,33 @@ void WebView::load(const QString &uri)
         Q_EMIT trimmedChanged();
     }
     forceActiveFocus();
+    m_historyNavigation = m_userAgentRestarted = false;
+    applyUserAgentFor(omaweb::siteHost(uri));
     webkit_web_view_load_uri(m_webView, uri.toUtf8().constData());
+}
+
+// The destination's user agent goes with the history navigation itself.
+static QString historySite(WebKitBackForwardListItem *item)
+{
+    return item ? omaweb::siteHost(QString::fromUtf8(webkit_back_forward_list_item_get_uri(item))) : QString();
 }
 
 void WebView::goBack()
 {
-    if (m_webView)
-        webkit_web_view_go_back(m_webView);
+    if (!m_webView)
+        return;
+    m_historyNavigation = true;
+    applyUserAgentFor(historySite(webkit_back_forward_list_get_back_item(webkit_web_view_get_back_forward_list(m_webView))));
+    webkit_web_view_go_back(m_webView);
 }
 
 void WebView::goForward()
 {
-    if (m_webView)
-        webkit_web_view_go_forward(m_webView);
+    if (!m_webView)
+        return;
+    m_historyNavigation = true;
+    applyUserAgentFor(historySite(webkit_back_forward_list_get_forward_item(webkit_web_view_get_back_forward_list(m_webView))));
+    webkit_web_view_go_forward(m_webView);
 }
 
 void WebView::reload()
@@ -510,13 +524,42 @@ void WebView::reloadOrStop()
 bool WebView::desktopPages() const
 {
     auto *engine = BrowserEngine::instance();
-    return engine && engine->desktopPages(m_window);
+    return engine && engine->desktopPages(m_window, siteHost());
 }
 
+// A choice equal to the browser's default is forgotten, so the site follows
+// the default again if that changes.
 void WebView::setDesktopPages(bool desktop)
 {
-    if (auto *engine = BrowserEngine::instance())
-        engine->setDesktopPages(desktop);
+    auto *engine = BrowserEngine::instance();
+    const QString host = siteHost();
+    if (!engine || host.isEmpty())
+        return;
+    const std::optional<bool> choice = desktop == engine->desktopPagesDefault(m_window) ? std::nullopt : std::optional<bool>(desktop);
+    QString error;
+    if (!engine->desktopPagesPrefs().setChoice(host, choice, &error)) {
+        qWarning("omaweb: saving the desktop pages choice: %s", qPrintable(error));
+        return;
+    }
+    Q_EMIT desktopPagesChanged();
+    if (applyUserAgentFor(host))
+        reloadForNewSettings();
+}
+
+// The site's user agent in this view's settings; true when it changed. It
+// applies to the next request: a main-frame load starting now, or the
+// page's later requests.
+bool WebView::applyUserAgentFor(const QString &host)
+{
+    auto *engine = BrowserEngine::instance();
+    auto *s = settings();
+    if (!engine || !s)
+        return false;
+    const QByteArray agent = engine->userAgentForWindow(m_window, host);
+    if (agent == webkit_settings_get_user_agent(s))
+        return false;
+    webkit_settings_set_user_agent(s, agent.constData());
+    return true;
 }
 
 bool WebView::webGPUAvailable()
@@ -854,7 +897,7 @@ void WebView::createWebView()
     }
 #endif
     WebKitSettings *settings = webkit_settings_new();
-    webkit_settings_set_user_agent(settings, engine->userAgentForWindow(m_window).constData());
+    webkit_settings_set_user_agent(settings, engine->userAgentForWindow(m_window, omaweb::siteHost(m_pendingUri)).constData());
     webkit_settings_set_enable_smooth_scrolling(settings, FALSE);
     // Media plays only after a tap (Berkay Kösebay, omarchy-a#193).
     const bool autoplay = OMAWEB_DEV_SWITCH("OMAWEB_ALLOW_AUTOPLAY") == "1";
@@ -914,15 +957,6 @@ void WebView::createWebView()
             applyWebGPU(s, engine->webGPU());
             reloadForNewSettings();
         }
-    });
-    connect(engine, &BrowserEngine::userAgentChanged, this, [this, engine] {
-        auto *s = this->settings();
-        const QByteArray agent = engine->userAgentForWindow(m_window);
-        Q_EMIT desktopPagesChanged();
-        if (!s || agent == webkit_settings_get_user_agent(s))
-            return;
-        webkit_settings_set_user_agent(s, agent.constData());
-        reloadForNewSettings();
     });
     applyPageCache();
     updateMapped();
@@ -993,6 +1027,11 @@ void WebView::connectSignals()
     if (auto *engine = BrowserEngine::instance(); engine && engine->networkSession())
         g_signal_connect(engine->networkSession(), "download-started", G_CALLBACK(onDownloadStarted), this);
     g_signal_connect_swapped(m_webView, "notify::uri", G_CALLBACK(+[](WebView *self) {
+        // A new address without a load is a same-document navigation (a
+        // fragment, history.pushState(), Back within the page): no history
+        // load or restart is pending any more.
+        if (!webkit_web_view_is_loading(self->m_webView))
+            self->m_historyNavigation = self->m_userAgentRestarted = false;
         Q_EMIT self->urlChanged();
         Q_EMIT self->javascriptChanged();
     }), this);
@@ -1007,6 +1046,15 @@ void WebView::connectSignals()
 
 gboolean WebView::onDecidePolicy(WebKitWebView *, WebKitPolicyDecision *decision, WebKitPolicyDecisionType type, WebView *self)
 {
+    // A history navigation the page started (history.back()): its user
+    // agent is set when it commits, not by a restart. The frame is not
+    // known here, so the user agent is not changed for it yet.
+    if (type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION) {
+        WebKitNavigationAction *action = webkit_navigation_policy_decision_get_navigation_action(WEBKIT_NAVIGATION_POLICY_DECISION(decision));
+        if (action && webkit_navigation_action_get_navigation_type(action) == WEBKIT_NAVIGATION_TYPE_BACK_FORWARD)
+            self->m_historyNavigation = true;
+        return FALSE;
+    }
     if (type != WEBKIT_POLICY_DECISION_TYPE_RESPONSE)
         return FALSE;
     auto *response = WEBKIT_RESPONSE_POLICY_DECISION(decision);
@@ -1021,6 +1069,24 @@ gboolean WebView::onDecidePolicy(WebKitWebView *, WebKitPolicyDecision *decision
     // document parses its subresources.
     const QString host = omaweb::siteHost(QString::fromUtf8(
         webkit_uri_response_get_uri(webkit_response_policy_decision_get_response(response))));
+    // A link or a redirect to a site with another desktop pages choice: the
+    // request went out with the old user agent. A GET is asked for again
+    // with the site's own (once per navigation); anything else keeps this
+    // response, and the page's later requests get the site's user agent.
+    if (self->applyUserAgentFor(host) && !self->m_historyNavigation && !self->m_userAgentRestarted) {
+        WebKitURIRequest *request = webkit_response_policy_decision_get_request(response);
+        if (request && g_strcmp0(webkit_uri_request_get_http_method(request), "GET") == 0) {
+            self->m_userAgentRestarted = true;
+            g_object_ref(request);
+            webkit_policy_decision_ignore(decision);
+            QMetaObject::invokeMethod(self, [self, request] {
+                if (self->m_webView)
+                    webkit_web_view_load_request(self->m_webView, request);
+                g_object_unref(request);
+            }, Qt::QueuedConnection);
+            return TRUE;
+        }
+    }
     self->applyJavaScriptFor(host);
     self->applyFilter(host);
     return FALSE;
@@ -1034,7 +1100,10 @@ void WebView::onLoadChanged(WebKitWebView *, WebKitLoadEvent event, WebView *sel
     } else if (event == WEBKIT_LOAD_COMMITTED) {
         // A back/forward-cache restore commits without a network response.
         self->applyFilter(self->siteHost());
+        self->applyUserAgentFor(self->siteHost());
+        self->m_historyNavigation = self->m_userAgentRestarted = false;
         Q_EMIT self->javascriptChanged();
+        Q_EMIT self->desktopPagesChanged();
     } else if (event == WEBKIT_LOAD_FINISHED && !self->m_ready) {
         self->m_ready = true;
         Q_EMIT self->readyChanged();

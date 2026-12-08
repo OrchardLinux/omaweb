@@ -150,6 +150,79 @@ private Q_SLOTS:
         QVERIFY(!permissions.remember("", "location", true, &error));
         QVERIFY(!permissions.remember("example.com", "two words", true, &error));
     }
+
+    void desktopPagesNoChoiceByDefault()
+    {
+        QTemporaryDir dir;
+        DesktopPagesPrefs prefs(dir.path());
+        QVERIFY(!prefs.choice("example.com").has_value());
+    }
+
+    void desktopPagesChooseChangeAndForget()
+    {
+        QTemporaryDir dir;
+        const QString config = dir.filePath("omaweb"); // created on first save
+        DesktopPagesPrefs prefs(config);
+        QVERIFY(prefs.setChoice("Games.Example.com.", false));
+        QCOMPARE(prefs.choice("games.example.com"), std::optional<bool>(false));
+        QVERIFY(!prefs.choice("example.com").has_value()); // per host, not per domain
+        QVERIFY(prefs.setChoice("news.example.org", true));
+
+        QFile file(prefs.filePath());
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), QByteArray("games.example.com off\nnews.example.org on\n"));
+        file.close();
+
+        // Another window's object sees the saved choices.
+        DesktopPagesPrefs other(config);
+        QCOMPARE(other.choice("news.example.org"), std::optional<bool>(true));
+
+        QVERIFY(prefs.setChoice("games.example.com", true));
+        QCOMPARE(prefs.choice("games.example.com"), std::optional<bool>(true));
+        QVERIFY(prefs.setChoice("games.example.com", std::nullopt));
+        QVERIFY(!prefs.choice("games.example.com").has_value());
+        QCOMPARE(DesktopPagesPrefs::read(prefs.filePath()), (QHash<QString, bool>{{"news.example.org", true}}));
+    }
+
+    void desktopPagesMergesConcurrentWriters()
+    {
+        QTemporaryDir dir;
+        DesktopPagesPrefs first(dir.path());
+        DesktopPagesPrefs second(dir.path());
+        QVERIFY(first.setChoice("a.example", false));
+        QVERIFY(second.setChoice("b.example", true)); // second never read a.example
+        first.reload();
+        QCOMPARE(first.choice("a.example"), std::optional<bool>(false));
+        QCOMPARE(first.choice("b.example"), std::optional<bool>(true));
+    }
+
+    void desktopPagesSkipBadLinesAndHosts()
+    {
+        QTemporaryDir dir;
+        QFile file(dir.filePath("desktop-pages-sites"));
+        QVERIFY(file.open(QIODevice::WriteOnly));
+        file.write("# comment\nexample.com off # mobile\nbroken\nexample.org maybe\nexample.net on extra\n");
+        file.close();
+        DesktopPagesPrefs prefs(dir.path());
+        QCOMPARE(prefs.choice("example.com"), std::optional<bool>(false));
+        QVERIFY(!prefs.choice("example.org").has_value());
+        QVERIFY(!prefs.choice("example.net").has_value());
+        QString error;
+        QVERIFY(!prefs.setChoice("", true, &error));
+        QVERIFY(!prefs.setChoice("two words", true, &error));
+    }
+
+    void desktopPagesReportsWriteFailure()
+    {
+        QTemporaryDir dir;
+        QFile blocker(dir.filePath("file"));
+        QVERIFY(blocker.open(QIODevice::WriteOnly));
+        blocker.close();
+        DesktopPagesPrefs prefs(dir.filePath("file"));
+        QString error;
+        QVERIFY(!prefs.setChoice("example.com", false, &error));
+        QVERIFY(!prefs.choice("example.com").has_value());
+    }
 };
 
 QTEST_GUILESS_MAIN(SitePrefsTest)

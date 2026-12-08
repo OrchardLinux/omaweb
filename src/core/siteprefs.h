@@ -8,6 +8,8 @@
 #include <QSet>
 #include <QString>
 
+#include <optional>
+
 namespace omaweb {
 
 // The hosts in a host-list file; a missing file is an empty list.
@@ -70,6 +72,33 @@ public:
 private:
     QString m_directory;
     QHash<QString, QHash<QString, bool>> m_answers;
+};
+
+// Desktop or mobile pages chosen per site ("desktop-pages-sites" in the
+// configuration directory): one "host on|off" line per site. A site without
+// a line follows the browser's default (BrowserEngine::desktopPages).
+class DesktopPagesPrefs
+{
+public:
+    explicit DesktopPagesPrefs(const QString &directory = configDir());
+
+    QString filePath() const;
+    void reload();
+
+    // The site's choice: desktop (true), mobile (false), or none.
+    std::optional<bool> choice(const QString &host) const;
+
+    // Keeps the choice for host, or forgets it (std::nullopt: the default
+    // applies again), merged into the file under the same kind of lock as
+    // JavaScriptPrefs. Returns false when the file could not be written.
+    bool setChoice(const QString &host, std::optional<bool> desktop, QString *error = nullptr);
+
+    // The file's lines as host -> desktop (unknown lines skipped).
+    static QHash<QString, bool> read(const QString &path);
+
+private:
+    QString m_directory;
+    QHash<QString, bool> m_choices;
 };
 
 } // namespace omaweb
