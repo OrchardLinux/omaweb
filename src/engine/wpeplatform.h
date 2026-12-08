@@ -25,6 +25,8 @@
 
 #include <optional>
 
+class QScreen;
+
 namespace omaweb {
 
 class WaylandDisplay;
@@ -70,8 +72,11 @@ WPEDisplay *createDisplay(RenderMode mode, void *eglDisplay, WaylandDisplay *, Q
 bool waitForRenderingFence(WPEBuffer *buffer, bool allowEglWait = true);
 
 // Balance frame requests with their Wayland timestamp, or nullopt if cancelled.
-void screenFrameRequested(WPEDisplay *);
-void screenFrameFinished(WPEDisplay *, std::optional<uint32_t> timestamp);
+// Frame callbacks pace WebKit, tracked per view (any distinct pointer).
+void screenFrameRequested(WPEDisplay *, const void *view);
+void screenFrameFinished(WPEDisplay *, const void *view, std::optional<uint32_t> timestamp);
+// The window moved to another screen, or its screen changed (rotation, mode).
+void updateScreen(WPEDisplay *, const QScreen &);
 
 // A native fence for the GPU work submitted so far on the current context
 // (the frame that sampled WebKit's buffers), or -1 without fence support.

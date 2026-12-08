@@ -279,6 +279,7 @@ private:
     void updateSurfaceMapping();
     void updateSurfaceGeometry();
     void updateFullscreenState();
+    void followScreen();
     void setPageFullscreen(bool full);
     void redrawPausedVideos();
     void setSubsurfaceActive(bool);
@@ -332,6 +333,7 @@ private:
     bool m_subsurfaceActive = false;
     bool m_aboveChrome = false;
     bool m_pageFullscreen = false;
+    QList<QMetaObject::Connection> m_screenConnections;
     bool m_escapeTaken = false;
     Qt::WindowStates m_beforeFullscreen = Qt::WindowNoState;
     bool m_mapped = false;

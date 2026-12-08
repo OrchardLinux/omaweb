@@ -24,7 +24,9 @@
 
 #include <chrono>
 #include <condition_variable>
+#include <algorithm>
 #include <cstring>
+#include <map>
 #include <mutex>
 #include <thread>
 
@@ -62,18 +64,29 @@ public:
         changed.notify_one();
     }
 
-    void requested()
+    void setPeriod(int milliHz)
     {
         std::lock_guard lock(mutex);
-        ++inFlight;
+        period = std::chrono::nanoseconds(1000000000000LL / milliHz);
+        changed.notify_one();
+    }
+
+    // Each view's frame callback is tracked on its own. A view whose
+    // callback stalls (a hidden or occluded surface the compositor stops
+    // painting) holds the clock back for four periods at most, never the
+    // other views for good.
+    void requested(const void *view)
+    {
+        std::lock_guard lock(mutex);
+        pending[view] = Clock::now();
         if (active)
             changed.notify_one();
     }
 
-    void finished(std::optional<uint32_t> timestamp)
+    void finished(const void *view, std::optional<uint32_t> timestamp)
     {
         std::lock_guard lock(mutex);
-        --inFlight;
+        pending.erase(view);
         if (!active)
             return;
         if (timestamp && timestamp != lastFrame) {
@@ -90,9 +103,19 @@ private:
     {
         std::unique_lock lock(mutex);
         while (!stopping) {
-            if (!active || (inFlight && !tick)) {
+            if (!active) {
                 changed.wait(lock);
                 continue;
+            }
+            if (!pending.empty() && !tick) {
+                auto oldest = Clock::time_point::max();
+                for (const auto &entry : pending)
+                    oldest = std::min(oldest, entry.second);
+                if (Clock::now() < oldest + 4 * period) {
+                    changed.wait_until(lock, oldest + 4 * period);
+                    continue;
+                }
+                pending.clear(); // stalled callbacks: tick at the screen's rate
             }
             if (!tick && Clock::now() < deadline) {
                 changed.wait_until(lock, deadline);
@@ -107,12 +130,12 @@ private:
     }
 
     WPEScreenSyncObserver *observer;
-    const std::chrono::nanoseconds period;
+    std::chrono::nanoseconds period;
     std::mutex mutex;
     std::condition_variable changed;
     Clock::time_point deadline;
     std::optional<uint32_t> lastFrame;
-    unsigned inFlight = 0;
+    std::map<const void *, Clock::time_point> pending;
     bool stopping = false;
     bool active = false;
     bool tick = false;
@@ -158,17 +181,26 @@ static void omaweb_screen_class_init(OmawebScreenClass *klass)
     };
 }
 
-static OmawebScreen *createScreen(const QScreen &output)
+static int milliHzOf(const QScreen &output)
 {
-    const int milliHz = output.refreshRate() >= 1 ? qRound(output.refreshRate() * 1000) : 60000;
-    auto *screen = reinterpret_cast<OmawebScreen *>(g_object_new(omaweb_screen_get_type(), "id", 1u, nullptr));
-    screen->observer = reinterpret_cast<OmawebScreenSyncObserver *>(g_object_new(omaweb_screen_sync_observer_get_type(), nullptr));
-    screen->observer->clock = new ScreenClock(WPE_SCREEN_SYNC_OBSERVER(screen->observer), milliHz);
+    return output.refreshRate() >= 1 ? qRound(output.refreshRate() * 1000) : 60000;
+}
+
+static void describeScreen(OmawebScreen *screen, const QScreen &output)
+{
     auto *wpe = WPE_SCREEN(screen);
-    wpe_screen_set_refresh_rate(wpe, milliHz);
+    wpe_screen_set_refresh_rate(wpe, milliHzOf(output));
     wpe_screen_set_size(wpe, output.size().width(), output.size().height());
     wpe_screen_set_scale(wpe, output.devicePixelRatio());
     wpe_screen_set_physical_size(wpe, qRound(output.physicalSize().width()), qRound(output.physicalSize().height()));
+}
+
+static OmawebScreen *createScreen(const QScreen &output)
+{
+    auto *screen = reinterpret_cast<OmawebScreen *>(g_object_new(omaweb_screen_get_type(), "id", 1u, nullptr));
+    screen->observer = reinterpret_cast<OmawebScreenSyncObserver *>(g_object_new(omaweb_screen_sync_observer_get_type(), nullptr));
+    screen->observer->clock = new ScreenClock(WPE_SCREEN_SYNC_OBSERVER(screen->observer), milliHzOf(output));
+    describeScreen(screen, output);
     return screen;
 }
 
@@ -730,16 +762,26 @@ WPEDisplay *createDisplay(RenderMode mode, void *eglDisplay, WaylandDisplay *way
     return WPE_DISPLAY(self);
 }
 
-void screenFrameRequested(WPEDisplay *display)
+void screenFrameRequested(WPEDisplay *display, const void *view)
 {
     if (auto *screen = OMAWEB_DISPLAY(display)->screen)
-        screen->observer->clock->requested();
+        screen->observer->clock->requested(view);
 }
 
-void screenFrameFinished(WPEDisplay *display, std::optional<uint32_t> timestamp)
+void screenFrameFinished(WPEDisplay *display, const void *view, std::optional<uint32_t> timestamp)
 {
     if (auto *screen = OMAWEB_DISPLAY(display)->screen)
-        screen->observer->clock->finished(timestamp);
+        screen->observer->clock->finished(view, timestamp);
+}
+
+void updateScreen(WPEDisplay *display, const QScreen &output)
+{
+    if (!OMAWEB_IS_DISPLAY(display))
+        return;
+    if (auto *screen = OMAWEB_DISPLAY(display)->screen) {
+        describeScreen(screen, output);
+        screen->observer->clock->setPeriod(milliHzOf(output));
+    }
 }
 
 RenderMode displayMode(WPEDisplay *display)

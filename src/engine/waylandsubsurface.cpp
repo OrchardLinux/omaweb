@@ -656,7 +656,7 @@ bool WaylandSubsurface::attach(const WPERectangle *damage, guint n)
         };
         m_frame = wl_surface_frame(m_surface);
         wl_callback_add_listener(m_frame, &listener, this);
-        screenFrameRequested(wpe_view_get_display(m_view));
+        screenFrameRequested(wpe_view_get_display(m_view), this);
     }
     wl_surface_commit(m_surface);
     return true;
@@ -688,7 +688,7 @@ void WaylandSubsurface::finishFrame(std::optional<uint32_t> timestamp)
     if (std::exchange(m_needsAck, false))
         wpe_view_buffer_rendered(m_view, m_current->held);
     if (requested)
-        screenFrameFinished(wpe_view_get_display(m_view), timestamp);
+        screenFrameFinished(wpe_view_get_display(m_view), this, timestamp);
 }
 
 void WaylandSubsurface::retireBuffer()

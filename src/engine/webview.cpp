@@ -24,6 +24,7 @@
 #include <QUrl>
 #include <QInputMethod>
 #include <QOpenGLContext>
+#include <QScreen>
 #include <QOpenGLFunctions>
 #include <QPainter>
 #include <QQuickWindow>
@@ -634,6 +635,8 @@ void WebView::attachToWindow(QQuickWindow *window)
     if (!window)
         return;
     connect(window, &QWindow::windowStateChanged, this, &WebView::updateFullscreenState);
+    connect(window, &QWindow::screenChanged, this, &WebView::followScreen);
+    followScreen();
     connect(window, &QQuickWindow::frameSwapped, this, [this] {
         if (m_ackQueued.fetchAndStoreOrdered(0))
             frameShown();
@@ -896,6 +899,7 @@ void WebView::createWebView()
         m_subsurface->setWindow(m_window);
         updateSurfaceGeometry();
     }
+    followScreen();
     updateFullscreenState();
     setViewScale(view, m_window->effectiveDevicePixelRatio());
     updateSize();
@@ -1141,6 +1145,29 @@ void WebView::redrawPausedVideos()
         "   video.currentTime = video.currentTime;"
         "}));";
     webkit_web_view_evaluate_javascript(m_webView, script, -1, "omaweb", nullptr, nullptr, nullptr, nullptr);
+}
+
+// WebKit's screen follows the window's: the screen it is on now, and that
+// screen's size, scale and refresh rate as they change (a rotation).
+void WebView::followScreen()
+{
+    for (const auto &connection : std::as_const(m_screenConnections))
+        disconnect(connection);
+    m_screenConnections.clear();
+    QScreen *screen = m_window ? m_window->screen() : nullptr;
+    if (!screen)
+        return;
+    auto update = [this] {
+        auto *engine = BrowserEngine::instance();
+        if (engine && engine->display() && m_window && m_window->screen())
+            updateScreen(engine->display(), *m_window->screen());
+    };
+    m_screenConnections << connect(screen, &QScreen::geometryChanged, this, update)
+                        << connect(screen, &QScreen::refreshRateChanged, this, update)
+                        << connect(screen, &QScreen::physicalSizeChanged, this, update)
+                        << connect(screen, &QScreen::logicalDotsPerInchChanged, this, update)
+                        << connect(screen, &QScreen::orientationChanged, this, update);
+    update();
 }
 
 void WebView::setPageFullscreen(bool full)
