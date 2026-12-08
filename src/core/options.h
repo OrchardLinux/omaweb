@@ -20,11 +20,16 @@ struct Options {
     bool newWindow = false;  // --new-window
     bool ping = false;       // --ping: exit 0 when a ready instance runs
     bool quit = false;       // --quit: stop a running instance
+    bool appMode = false;    // --app: chromeless web-app window
+    QString appId;           // --app-id: desktop id / profile / socket key
+    QString title;           // --title: window & application display name
     std::optional<double> idleTrimMinutes;
     QStringList targets;     // URL or search terms, joined with spaces
 
     QString target() const { return targets.join(QLatin1Char(' ')).trimmed(); }
     bool wantsResident() const { return resident || hidden || daemon; }
+    // Sanitized instance/profile slug from --app-id (empty when not set).
+    QString appSlug() const;
 };
 
 // Parses arguments (without the program name). On a usage error returns

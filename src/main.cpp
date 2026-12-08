@@ -66,12 +66,15 @@ int main(int argc, char **argv)
         return 0;
     }
 
+    const QString appSlug = options->appSlug();
+    const QString instanceName = appSlug.isEmpty() ? QStringLiteral("omaweb") : QStringLiteral("omaweb-app-") + appSlug;
+
     // A running browser takes the command line: no window system, no WebKit
     // in this process.
     // The launcher's XDG activation token (xdg-activation-v1): the running
     // browser needs it to come to the front for this launch.
     const QString activationToken = qEnvironmentVariable("XDG_ACTIVATION_TOKEN");
-    omaweb::SingleInstance instance;
+    omaweb::SingleInstance instance(instanceName);
     if (const auto reply = instance.forward(arguments, 3000, activationToken)) {
         print(reply->output, reply->exitCode ? stderr : stdout);
         return reply->exitCode;
@@ -91,13 +94,30 @@ int main(int argc, char **argv)
     QCoreApplication::setOrganizationName(QStringLiteral("omaweb"));
     QCoreApplication::setApplicationName(QStringLiteral("omaweb"));
     QCoreApplication::setApplicationVersion(QStringLiteral(OMAWEB_VERSION));
-    QGuiApplication::setApplicationDisplayName(QStringLiteral("Omaweb"));
-    QGuiApplication::setDesktopFileName(QStringLiteral("org.orchardlinux.omaweb"));
+    const QString displayTitle = options->title.isEmpty() ? QStringLiteral("Omaweb") : options->title;
+    QGuiApplication::setApplicationDisplayName(displayTitle);
+    QGuiApplication::setDesktopFileName(options->appId.isEmpty() ? QStringLiteral("org.orchardlinux.omaweb") : options->appId);
+
+    // Give each --app-id its own persistent cookies/session and config unless
+    // the caller explicitly overrode OMAWEB_DATA_DIR / OMAWEB_CONFIG_DIR.
+    if (!appSlug.isEmpty()) {
+        if (qEnvironmentVariableIsEmpty("OMAWEB_DATA_DIR")) {
+            const QString dataDir = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation)
+                + QStringLiteral("/omaweb/apps/") + appSlug;
+            qputenv("OMAWEB_DATA_DIR", dataDir.toUtf8());
+        }
+        if (qEnvironmentVariableIsEmpty("OMAWEB_CONFIG_DIR")) {
+            const QString configDir = QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation)
+                + QStringLiteral("/omaweb/apps/") + appSlug;
+            qputenv("OMAWEB_CONFIG_DIR", configDir.toUtf8());
+        }
+    }
 
     omaweb::BrowserEngine browser;
     QQmlApplicationEngine engine;
     engine.addImageProvider(QStringLiteral("fileicons"), new omaweb::FileIcons);
     omaweb::App omawebApp(&engine, &browser);
+    omawebApp.setAppMode(options->appMode, displayTitle);
     omaweb::App::setInstance(&omawebApp);
 
     if (!instance.listen([&omawebApp](const QStringList &forwarded, const QString &token) { return omawebApp.handle(forwarded, token); })) {

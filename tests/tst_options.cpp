@@ -50,6 +50,28 @@ private Q_SLOTS:
         QVERIFY(!parseTrimMinutes("nan"));
     }
 
+    void appModeOptions()
+    {
+        QString error;
+        const auto a = parseOptions({"--app", "--app-id", "org.orchardlinux.omaweb.x", "--title", "X", "https://x.com"}, &error);
+        QVERIFY(a);
+        QVERIFY(a->appMode);
+        QCOMPARE(a->appId, QString("org.orchardlinux.omaweb.x"));
+        QCOMPARE(a->appSlug(), QString("org.orchardlinux.omaweb.x"));
+        QCOMPARE(a->title, QString("X"));
+        QCOMPARE(a->target(), QString("https://x.com"));
+
+        const auto b = parseOptions({"--app=https://example.com", "--app-id=My App!"}, &error);
+        QVERIFY(b);
+        QVERIFY(b->appMode);
+        QCOMPARE(b->target(), QString("https://example.com"));
+        QCOMPARE(b->appSlug(), QString("my-app-"));
+
+        QVERIFY(!parseOptions({"--app-id"}, &error));
+        QVERIFY(!parseOptions({"--app-id", "!!!"}, &error));
+        QVERIFY(!parseOptions({"--title"}, &error));
+    }
+
     void unknownOption()
     {
         QString error;

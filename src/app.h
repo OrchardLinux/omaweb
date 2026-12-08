@@ -24,6 +24,8 @@ class App : public QObject
     QML_SINGLETON
 
     Q_PROPERTY(bool resident READ resident NOTIFY residentChanged)
+    Q_PROPERTY(bool appMode READ appMode CONSTANT)
+    Q_PROPERTY(QString appTitle READ appTitle CONSTANT)
     // Tests (CI's pictures): OMAWEB_TEST_COLLAPSE=0..1 holds the phone bar
     // at that point of its collapse; -1 (unset) leaves it to scrolling.
     Q_PROPERTY(double testCollapse READ testCollapse CONSTANT)
@@ -34,6 +36,14 @@ public:
     static void setInstance(App *app);
 
     bool resident() const { return m_policy.resident(); }
+    bool appMode() const { return m_appMode; }
+    QString appTitle() const { return m_appTitle; }
+    void setAppMode(bool enabled, const QString &title)
+    {
+        m_appMode = enabled;
+        if (!title.isEmpty())
+            m_appTitle = title;
+    }
     static double testCollapse()
     {
         bool ok = false;
@@ -77,6 +87,8 @@ private:
     QPointer<QQuickWindow> m_main;
     QList<QPointer<QQuickWindow>> m_windows;
     QString m_activationToken; // the current launch's, for present()
+    bool m_appMode = false;
+    QString m_appTitle = QStringLiteral("Omaweb");
 };
 
 } // namespace omaweb
