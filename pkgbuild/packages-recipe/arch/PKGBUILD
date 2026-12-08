@@ -14,6 +14,15 @@ url='https://github.com/OrchardLinux/omaweb'
 license=('MIT' 'CC-BY-3.0')
 # wpewebkit brings wpe-platform-2.0, EGL (mesa/libglvnd) and GLib.
 depends=('qt6-base' 'qt6-declarative' 'qt6-svg' 'wpewebkit' 'hicolor-icon-theme')
+# Video is optional: the plugins and ffmpeg weigh tens of MB. A page whose
+# media needs them says which to install.
+optdepends=(
+    'gst-plugins-base: audio and video playback'
+    'gst-plugins-good: MP4 and WebM playback, VP8 and VP9'
+    'gst-plugins-bad: H.264 parsing and hardware (V4L2) decoders'
+    'gst-libav: software decoders (H.264, AAC and others)'
+    'gst-plugin-pipewire: native PipeWire audio output'
+)
 makedepends=('cmake' 'ninja' 'pkgconf')
 source=("omaweb-${_commit}.tar.gz::${url}/archive/${_commit}.tar.gz")
 sha256sums=('SHA256')

@@ -6,7 +6,8 @@
 // for links and images. A tap picks and closes; a tap beside the menu
 // closes it. Dialogs (banner-card style, 46 pt buttons, at most one accent
 // button): alert, confirm, prompt, leave this page, HTTP sign-in, the file
-// picker and permission requests. They close only through their buttons.
+// picker, permission requests and the missing video codecs notice. They
+// close only through their buttons.
 import QtQuick
 import QtCore
 import Qt.labs.folderlistmodel
@@ -17,7 +18,8 @@ Item {
 
     required property WebView page
 
-    // "", "select", "link", "image", "script", "auth", "files", "permission"
+    // "", "select", "link", "image", "script", "auth", "files", "permission",
+    // "codecs"
     property string kind: ""
     readonly property bool menu: kind === "select" || kind === "link" || kind === "image"
     readonly property bool open: kind !== ""
@@ -43,6 +45,9 @@ Item {
     // permission
     property string permissionKind
     property string permissionHost
+    // codecs: the optional video packages that are missing
+    property var codecPackages: []
+    readonly property string codecCommand: "sudo pacman -S " + codecPackages.join(" ")
 
     visible: open
 
@@ -114,6 +119,10 @@ Item {
         popups.folder = recent.length === 0 ? popups.home : ""
         popups.kind = "files"
     }
+    function showMediaPlugins(packages) {
+        popups.codecPackages = packages
+        popups.kind = "codecs"
+    }
     function showPermission(kind, host) {
         popups.permissionKind = kind
         popups.permissionHost = host
@@ -149,6 +158,8 @@ Item {
             popups.page.cancelFileChooser()
         else if (popups.kind === "permission")
             popups.page.answerPermission(false)
+        else if (popups.kind === "codecs")
+            popups.close()
     }
 
     // The folder listing exists only while the file chooser is open.
@@ -434,6 +445,39 @@ Item {
                 okText: qsTr("Allow")
                 onCancel: popups.page.answerPermission(false)
                 onOk: popups.page.answerPermission(true)
+            }
+
+            // codecs: the video needs GStreamer plugins that are not installed
+            Row {
+                visible: popups.kind === "codecs"
+                width: parent.width
+                spacing: 12
+                Icon {
+                    size: 20
+                    name: "download"
+                }
+                T {
+                    width: parent.width - 32
+                    wrapMode: Text.Wrap
+                    elide: Text.ElideNone
+                    text: qsTr("Videos need codecs that are not installed. Install them with:")
+                }
+            }
+            T {
+                visible: popups.kind === "codecs"
+                width: parent.width
+                wrapMode: Text.WrapAnywhere
+                elide: Text.ElideNone
+                font.pixelSize: 12
+                text: popups.codecCommand
+            }
+            ButtonPair {
+                visible: popups.kind === "codecs"
+                width: parent.width
+                cancelText: qsTr("Copy command")
+                okText: qsTr("OK")
+                onCancel: { popups.page.copyText(popups.codecCommand); popups.close() }
+                onOk: popups.close()
             }
 
             // file picker: recent files, then Files to browse folders

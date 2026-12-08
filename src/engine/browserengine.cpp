@@ -72,6 +72,25 @@ static qint64 physicalMemory()
     return pages > 0 && pageSize > 0 ? qint64(pages) * pageSize : 0;
 }
 
+QStringList BrowserEngine::missingMediaPackages()
+{
+    static const QStringList missing = [] {
+        const std::pair<const char *, const char *> packages[] = {
+            {"gst-plugins-base", "libgstopus.so"},
+            {"gst-plugins-good", "libgstisomp4.so"},
+            {"gst-plugins-bad", "libgstfdkaac.so"},
+            {"gst-libav", "libgstlibav.so"},
+        };
+        QStringList list;
+        for (const auto &[package, plugin] : packages) {
+            if (!QFileInfo::exists(QStringLiteral(OMAWEB_GST_PLUGIN_DIR "/") + QLatin1String(plugin)))
+                list.append(QLatin1String(package));
+        }
+        return list;
+    }();
+    return missing;
+}
+
 bool BrowserEngine::lowMemoryDevice()
 {
     const qint64 bytes = physicalMemory();

@@ -737,6 +737,53 @@ static void enableFeatures(WebKitSettings *settings, std::initializer_list<const
     webkit_feature_list_unref(features);
 }
 
+// Only while video packages are missing (nothing is injected otherwise):
+// the first media element that fails to decode tells the user which
+// packages to install, once per launch. Network and missing-file errors
+// (MEDIA_ERR_NETWORK, a 404) say nothing about codecs and are ignored. Once
+// the notice was shown no view injects the listener again.
+static bool s_mediaNoticeShown = false;
+
+void WebView::watchForMedia()
+{
+    if (s_mediaNoticeShown)
+        return;
+    static const char script[] =
+        "document.addEventListener('error', function watch(event) {"
+        " const error = event.target instanceof HTMLMediaElement ? event.target.error : null;"
+        " if (!error) return;"
+        " const message = String(error.message || '');"
+        " const codec = error.code === MediaError.MEDIA_ERR_DECODE"
+        "  || (error.code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED"
+        "      && !/\\b(404|403|410|not found|forbidden|http|network)\\b/i.test(message));"
+        " if (!codec) return;"
+        " document.removeEventListener('error', watch, true);"
+        " window.webkit.messageHandlers.omawebMedia.postMessage(error.code);"
+        " }, true);";
+    webkit_user_content_manager_register_script_message_handler(m_contentManager, "omawebMedia", nullptr);
+    g_signal_connect(m_contentManager, "script-message-received::omawebMedia",
+        G_CALLBACK(+[](WebKitUserContentManager *, JSCValue *, WebView *self) {
+            if (!std::exchange(s_mediaNoticeShown, true))
+                Q_EMIT self->mediaPluginsMissing(BrowserEngine::missingMediaPackages());
+            self->stopWatchingForMedia();
+        }), this);
+    m_mediaWatch = webkit_user_script_new(script, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
+        WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, nullptr, nullptr);
+    webkit_user_content_manager_add_script(m_contentManager, m_mediaWatch);
+}
+
+void WebView::stopWatchingForMedia()
+{
+    if (!m_mediaWatch)
+        return;
+    if (m_contentManager) {
+        webkit_user_content_manager_remove_script(m_contentManager, m_mediaWatch);
+        g_signal_handlers_disconnect_matched(m_contentManager, G_SIGNAL_MATCH_DATA, 0, 0, nullptr, nullptr, this);
+        webkit_user_content_manager_unregister_script_message_handler(m_contentManager, "omawebMedia", nullptr);
+    }
+    webkit_user_script_unref(std::exchange(m_mediaWatch, nullptr));
+}
+
 void WebView::createWebView()
 {
     if (m_webView || !m_window)
@@ -763,6 +810,9 @@ void WebView::createWebView()
     webkit_settings_set_media_playback_requires_user_gesture(settings, !autoplay);
     webkit_settings_set_enable_media(settings, TRUE);
     webkit_settings_set_media_playback_allows_inline(settings, TRUE);
+    // Streaming sites pick formats through Media Source and Media Capabilities.
+    webkit_settings_set_enable_mediasource(settings, TRUE);
+    webkit_settings_set_enable_media_capabilities(settings, TRUE);
     // navigator.storage: sites can see their quota (estimate) and ask to
     // keep their data (persist), as games that cache large assets do.
     enableFeatures(settings, {"StorageAPI", "StorageAPIEstimate"});
@@ -773,6 +823,8 @@ void WebView::createWebView()
     m_pageCacheDefault = pageCache == "1" || (pageCache != "0" && !BrowserEngine::lowMemoryDevice());
 
     m_contentManager = webkit_user_content_manager_new();
+    if (!BrowserEngine::missingMediaPackages().isEmpty())
+        watchForMedia();
     WebKitWebsitePolicies *policies = webkit_website_policies_new_with_policies("autoplay", autoplay ? WEBKIT_AUTOPLAY_ALLOW : WEBKIT_AUTOPLAY_DENY, nullptr);
 
     m_webView = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW,
@@ -831,6 +883,7 @@ void WebView::destroyWebView()
     g_clear_object(&m_webView);
     if (const int fence = m_releaseFence.fetchAndStoreOrdered(-1); fence >= 0)
         close(fence);
+    stopWatchingForMedia();
     g_clear_object(&m_contentManager);
 }
 
