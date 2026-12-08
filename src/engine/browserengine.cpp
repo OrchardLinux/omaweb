@@ -20,6 +20,8 @@
 #include <QStandardPaths>
 
 #include <sys/statvfs.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 namespace omaweb {
@@ -266,6 +268,21 @@ static WebKitNetworkSession *createNetworkSession(const QString &data, const QSt
         "total-storage-ratio", storageRatio(OMAWEB_DEV_SWITCH("OMAWEB_TOTAL_STORAGE_RATIO"), total), nullptr));
 }
 
+// Cookies keep logins: the data directory is the user's alone (0700), and
+// cookies.sqlite is created 0600 before WebKit opens it, so SQLite's journal
+// and WAL files, which take the database file's mode, are 0600 too. Earlier
+// installs, made under the default umask, are repaired.
+static void protectCookieStore(const QString &data)
+{
+    ::chmod(QFile::encodeName(data).constData(), 0700);
+    const QString store = data + QLatin1String("/cookies.sqlite");
+    const int fd = ::open(QFile::encodeName(store).constData(), O_RDONLY | O_CREAT | O_CLOEXEC, 0600);
+    if (fd >= 0)
+        ::close(fd);
+    for (const char *suffix : {"", "-journal", "-wal", "-shm"})
+        ::chmod(QFile::encodeName(store + QLatin1String(suffix)).constData(), 0600);
+}
+
 void BrowserEngine::prepare()
 {
     if (m_session)
@@ -277,6 +294,7 @@ void BrowserEngine::prepare()
     const QString data = profileDataDir();
     const QString cache = profileCacheDir();
     QDir().mkpath(data);
+    protectCookieStore(data);
     QDir().mkpath(cache);
     bool explicitLimit = false;
     const unsigned limit = OMAWEB_DEV_SWITCH("OMAWEB_MEM_LIMIT_MB").toUInt(&explicitLimit);
@@ -294,6 +312,12 @@ void BrowserEngine::prepare()
     } else
         m_context = webkit_web_context_new();
     m_session = createNetworkSession(data, cache);
+    // Sites stay logged in across launches, like every other browser.
+    if (OMAWEB_DEV_SWITCH("OMAWEB_EPHEMERAL_COOKIES") != "1") {
+        webkit_cookie_manager_set_persistent_storage(webkit_network_session_get_cookie_manager(m_session),
+                                                     QFile::encodeName(data + QLatin1String("/cookies.sqlite")).constData(),
+                                                     WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE);
+    }
 #ifdef OMAWEB_DEVELOPER_BUILD
     if (const QString seed = qEnvironmentVariable("OMAWEB_SEED_COOKIES"); !seed.isEmpty())
         seedCookies(webkit_network_session_get_cookie_manager(m_session), seed);
