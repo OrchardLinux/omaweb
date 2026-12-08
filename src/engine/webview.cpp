@@ -866,8 +866,7 @@ void WebView::createWebView()
         if (!s || agent == webkit_settings_get_user_agent(s))
             return;
         webkit_settings_set_user_agent(s, agent.constData());
-        if (!url().isEmpty() && url() != QLatin1String("about:blank"))
-            webkit_web_view_reload(m_webView);
+        reloadForNewSettings();
     });
     applyPageCache();
     updateMapped();
@@ -1068,6 +1067,21 @@ void WebView::updateSize()
         resizeView(view, qMax(1, qFloor(width())), qMax(1, qFloor(height())));
 }
 
+// A browser-wide choice changed. A page that is on screen reloads now; a
+// hidden (resident) one when it is shown again, and a trimmed one reloads
+// with the new settings anyway when it is restored.
+void WebView::reloadForNewSettings()
+{
+    if (!m_webView || m_trimmed || url().isEmpty() || url() == QLatin1String("about:blank"))
+        return;
+    if (!m_mapped) {
+        m_reloadWhenShown = true;
+        return;
+    }
+    m_reloadWhenShown = false;
+    webkit_web_view_reload(m_webView);
+}
+
 void WebView::updateMapped()
 {
     WPEView *view = wpeView();
@@ -1081,6 +1095,8 @@ void WebView::updateMapped()
         wpe_view_set_visible(view, TRUE);
         wpe_view_map(view);
         update();
+        if (std::exchange(m_reloadWhenShown, false) && !m_trimmed)
+            webkit_web_view_reload(m_webView);
     } else {
         wpe_view_unmap(view);
         // Nothing renders while hidden: hand back a frame that was synced

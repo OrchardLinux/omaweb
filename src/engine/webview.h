@@ -251,6 +251,7 @@ private:
     WebKitSettings *settings() const;
 
     void updateMapped();
+    void reloadForNewSettings();
     void updateSize();
     void applyPageCache();
     void applyFilter(const QString &host);
@@ -296,6 +297,7 @@ private:
     bool m_filterSuspended = false;
     QString m_filterHost;
     bool m_mapped = false;
+    bool m_reloadWhenShown = false;
     WebKitUserScript *m_mediaWatch = nullptr;
     bool m_pageCacheDefault = true;
 

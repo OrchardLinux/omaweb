@@ -76,7 +76,7 @@ Item {
     function dismiss() {
         if (kind === "select")
             popups.page.closeOptionMenu()
-        else if (kind === "link" || kind === "image")
+        else if (kind === "link" || kind === "image" || kind === "page")
             close()
     }
 

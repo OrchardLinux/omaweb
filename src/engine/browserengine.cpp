@@ -69,7 +69,7 @@ static const char *mobileUserAgent()
 
 static const char *desktopUserAgent()
 {
-    // A released Safari on desktop Linux. YouTube treats WPE 2.54's own
+    // A Safari-compatible Linux user agent string. YouTube treats WPE 2.54's own
     // Version/60.5, and any ARM Linux machine name, as a TV browser; a
     // macOS or Chrome string fails its playback attestation.
     return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 "
