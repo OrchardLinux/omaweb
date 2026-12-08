@@ -76,6 +76,32 @@ bool BrowserEngine::lowMemoryDevice()
     return bytes > 0 && bytes <= (qint64(2) << 30);
 }
 
+// Before Qt opens its own GL context and before a resident session can
+// spawn a WebKit process. Explicit driver and WebKit settings win.
+void BrowserEngine::configureGraphicsEnvironment(bool software)
+{
+    // Zink builds that know ZINK_IDLE_TRIM release idle buffer memory;
+    // other drivers ignore it.
+    if (!qEnvironmentVariableIsSet("ZINK_IDLE_TRIM") && OMAWEB_DEV_SWITCH("OMAWEB_ZINK_IDLE_TRIM") != "0")
+        qputenv("ZINK_IDLE_TRIM", "1");
+    // No multisampled Skia surfaces with at most 2 GiB.
+    if (!qEnvironmentVariableIsSet("WEBKIT_SKIA_MSAA_SAMPLE_COUNT")) {
+        const auto samples = OMAWEB_DEV_SWITCH("OMAWEB_SKIA_MSAA");
+        if (samples == "4" || samples == "0")
+            qputenv("WEBKIT_SKIA_MSAA_SAMPLE_COUNT", samples);
+        else if (samples.isEmpty() && lowMemoryDevice())
+            qputenv("WEBKIT_SKIA_MSAA_SAMPLE_COUNT", "0");
+    }
+    // One or two cores: no Skia display lists and one GPU painting thread.
+    const long cores = sysconf(_SC_NPROCESSORS_ONLN);
+    if (cores > 0 && cores <= 2 && !qEnvironmentVariableIsSet("WEBKIT_SKIA_ENABLE_DDL")
+        && OMAWEB_DEV_SWITCH("OMAWEB_SKIA_DDL_AUTO") != "1")
+        qputenv("WEBKIT_SKIA_ENABLE_DDL", "0");
+    if (!software && cores > 0 && cores <= 2 && !qEnvironmentVariableIsSet("WEBKIT_SKIA_GPU_PAINTING_THREADS")
+        && OMAWEB_DEV_SWITCH("OMAWEB_SKIA_THREADS_AUTO") != "1")
+        qputenv("WEBKIT_SKIA_GPU_PAINTING_THREADS", "1");
+}
+
 static WebKitMemoryPressureSettings *pressureSettings(unsigned limitMiB, double conservative, double strict, double interval)
 {
     auto *settings = webkit_memory_pressure_settings_new();
