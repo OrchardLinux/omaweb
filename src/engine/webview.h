@@ -252,6 +252,7 @@ private:
     void frameShown();
     void releaseFrameBuffers();
     void watchForMedia();
+    void stopWatchingForMedia();
     void setRenderPath(const QString &path, const QString &problem = {});
     void sendKey(QKeyEvent *event, bool press);
 
@@ -289,6 +290,7 @@ private:
     bool m_filterSuspended = false;
     QString m_filterHost;
     bool m_mapped = false;
+    WebKitUserScript *m_mediaWatch = nullptr;
     bool m_pageCacheDefault = true;
 
     // Frames. GUI thread: m_pending (WebKit's newest frame, not yet in the

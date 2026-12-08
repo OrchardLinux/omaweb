@@ -115,16 +115,30 @@ Window {
         id: popupLoader
         anchors.fill: parent
         property bool popupOpen: false
+        // An advisory (the codecs notice) waits behind an open menu or dialog.
+        property var queuedCodecs: null
         active: OmawebApp.eagerPopups || popupOpen
         focus: popupOpen
         function popup() {
             popupOpen = true
             return item
         }
+        function advise(packages) {
+            if (popupOpen && item && item.open)
+                queuedCodecs = packages
+            else
+                popup().showMediaPlugins(packages)
+        }
         sourceComponent: Popups {
             page: webPage
             focus: open
-            onClosed: popupLoader.popupOpen = false
+            onClosed: {
+                popupLoader.popupOpen = false
+                const queued = popupLoader.queuedCodecs
+                popupLoader.queuedCodecs = null
+                if (queued)
+                    Qt.callLater(() => popupLoader.popup().showMediaPlugins(queued))
+            }
         }
     }
 
@@ -137,6 +151,6 @@ Window {
         function onAuthenticationRequested(host, realm, retry) { popupLoader.popup().showAuthentication(host, realm, retry) }
         function onFileChooserRequested(accept, multiple, recent) { popupLoader.popup().showFileChooser(accept, multiple, recent) }
         function onPermissionRequested(kind, host) { popupLoader.popup().showPermission(kind, host) }
-        function onMediaPluginsMissing(packages) { popupLoader.popup().showMediaPlugins(packages) }
+        function onMediaPluginsMissing(packages) { popupLoader.advise(packages) }
     }
 }
