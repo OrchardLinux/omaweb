@@ -621,10 +621,12 @@ void WebView::createWebView()
         return;
     }
 
+#ifdef OMAWEB_DEVELOPER_BUILD
     if (!engine->cookiesReady()) {
         connect(engine, &BrowserEngine::cookiesSeeded, this, &WebView::createWebView, Qt::UniqueConnection);
         return;
     }
+#endif
     WebKitSettings *settings = webkit_settings_new();
     webkit_settings_set_user_agent(settings, BrowserEngine::mobileUserAgent());
     webkit_settings_set_enable_smooth_scrolling(settings, FALSE);

@@ -29,13 +29,20 @@ struct Options {
     QString title;           // --title: window & application display name
     std::optional<double> idleTrimMinutes;
     QStringList targets;     // URL or search terms, joined with spaces
-    // Developer builds only; always unset in release builds.
+#ifdef OMAWEB_DEVELOPER_BUILD
     bool noRemote = false;      // --no-remote: never forward to a running browser
     bool enableControl = false; // --enable-control: accept control commands
     ControlCommand control = ControlCommand::None;
     QString controlArgument;
     QString profileDir;         // --profile DIR
     QString seedCookiesFile;    // --seed-cookies FILE
+#else
+    // Release builds have none of the developer options: constants, so the
+    // code that checks them compiles away.
+    static constexpr bool noRemote = false;
+    static constexpr bool enableControl = false;
+    static constexpr ControlCommand control = ControlCommand::None;
+#endif
 
     QString target() const { return targets.join(QLatin1Char(' ')).trimmed(); }
     bool wantsResident() const { return resident || hidden || daemon; }

@@ -130,8 +130,12 @@ SingleInstance::Reply App::handle(const Options &options, const QString &activat
 
 bool App::ready() const
 {
-    if (!m_browser->prepared() || !m_browser->cookiesReady() || !m_browser->filter() || !m_browser->filter()->done())
+    if (!m_browser->prepared() || !m_browser->filter() || !m_browser->filter()->done())
         return false;
+#ifdef OMAWEB_DEVELOPER_BUILD
+    if (!m_browser->cookiesReady())
+        return false;
+#endif
     WebView *view = m_main ? viewOf(m_main) : nullptr;
     return !view || !view->loading();
 }
