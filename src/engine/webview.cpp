@@ -619,6 +619,22 @@ void WebView::connectSignals()
 
 gboolean WebView::onDecidePolicy(WebKitWebView *, WebKitPolicyDecision *decision, WebKitPolicyDecisionType type, WebView *self)
 {
+    if (type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION) {
+        auto *nav = WEBKIT_NAVIGATION_POLICY_DECISION(decision);
+        WebKitNavigationAction *action = webkit_navigation_policy_decision_get_navigation_action(nav);
+        WebKitURIRequest *request = action ? webkit_navigation_action_get_request(action) : nullptr;
+        const char *rawUri = request ? webkit_uri_request_get_uri(request) : nullptr;
+        if (rawUri) {
+            const QString scheme = QUrl(QString::fromUtf8(rawUri)).scheme().toLower();
+            if (!scheme.isEmpty() && scheme != QLatin1String("http") && scheme != QLatin1String("https")
+                && scheme != QLatin1String("about") && scheme != QLatin1String("file")
+                && scheme != QLatin1String("data") && scheme != QLatin1String("blob")) {
+                webkit_policy_decision_ignore(decision);
+                return TRUE;
+            }
+        }
+        return FALSE;
+    }
     if (type != WEBKIT_POLICY_DECISION_TYPE_RESPONSE)
         return FALSE;
     auto *response = WEBKIT_RESPONSE_POLICY_DECISION(decision);
