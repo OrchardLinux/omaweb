@@ -17,9 +17,12 @@
 #include <QSocketNotifier>
 #include <QTimer>
 
+#include <atomic>
+#include <cerrno>
 #include <csignal>
 #include <cstdio>
 #include <fcntl.h>
+#include <pthread.h>
 #include <unistd.h>
 
 namespace {
@@ -57,15 +60,19 @@ void onLowMemory(GMemoryMonitor *, GMemoryMonitorWarningLevel, gpointer app)
 // signal, or the alarm five seconds on, ends the process.
 int quitPipe[2] = {-1, -1};
 
+std::atomic_flag quitReceived = ATOMIC_FLAG_INIT;
+
 void onQuitSignal(int signal)
 {
-    static volatile sig_atomic_t received = 0;
-    if (received)
+    const int savedErrno = errno;
+    // test_and_set is lock-free and so safe in a signal handler, also when
+    // two signals arrive on two threads at once.
+    if (quitReceived.test_and_set())
         _exit(128 + signal);
-    received = 1;
     alarm(5); // SIGALRM's default action ends the process
     const char byte = char(signal);
     [[maybe_unused]] const ssize_t written = write(quitPipe[1], &byte, 1);
+    errno = savedErrno;
 }
 
 void quitOnSignals(QObject *parent, omaweb::App *app)
@@ -85,6 +92,14 @@ void quitOnSignals(QObject *parent, omaweb::App *app)
     action.sa_flags = SA_RESTART;
     for (int signal : {SIGTERM, SIGINT, SIGHUP})
         sigaction(signal, &action, nullptr);
+    // The deadline needs SIGALRM's default action, whatever the launcher
+    // left: an ignored or blocked SIGALRM would make it never fire.
+    signal(SIGALRM, SIG_DFL);
+    sigset_t unblock;
+    sigemptyset(&unblock);
+    for (int signal : {SIGTERM, SIGINT, SIGHUP, SIGALRM})
+        sigaddset(&unblock, signal);
+    pthread_sigmask(SIG_UNBLOCK, &unblock, nullptr);
 }
 
 } // namespace
