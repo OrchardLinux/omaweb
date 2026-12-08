@@ -51,6 +51,8 @@ class WebView : public QQuickItem, public ViewSink
     // How frames reach the screen: "gpu-dmabuf", "software-shm",
     // "mixed-shm-on-gpu", "mixed-dmabuf-on-software", or "none" before the
     // first frame. "mixed" means a copy per frame; renderProblem says why.
+    // A page element (a video) is fullscreen: the window hides the bar.
+    Q_PROPERTY(bool pageFullscreen READ pageFullscreen NOTIFY pageFullscreenChanged)
     Q_PROPERTY(QString renderPath READ renderPath NOTIFY renderPathChanged)
     Q_PROPERTY(QString renderProblem READ renderProblem NOTIFY renderPathChanged)
     // The page process was stopped to save memory; showing the page again
@@ -105,6 +107,7 @@ public:
     bool javascriptEnabled() const;
     bool desktopPages() const;
     bool filterActive() const { return m_filterAttached; }
+    bool pageFullscreen() const { return m_pageFullscreen; }
     QString renderPath() const { return m_renderPath; }
     QString renderProblem() const { return m_renderProblem; }
     bool trimmed() const { return m_trimmed; }
@@ -181,6 +184,7 @@ Q_SIGNALS:
     void desktopPagesChanged();
     void filterActiveChanged();
     void renderPathChanged();
+    void pageFullscreenChanged();
     void trimmedChanged();
     void readyChanged();
     void loadFailed(const QString &uri, const QString &message);
@@ -235,6 +239,7 @@ protected:
 
     // ViewSink
     bool renderBuffer(WPEBuffer *buffer, const WPERectangle *damage, guint nDamage) override;
+    bool setFullscreen(bool fullscreen) override;
     void setCursorName(const char *name) override;
     void imeFocusIn(WPEInputMethodContext *context) override;
     void imeFocusOut(WPEInputMethodContext *context) override;
@@ -252,6 +257,9 @@ private:
 
     void updateMapped();
     void reloadForNewSettings();
+    void updateFullscreenState();
+    void setPageFullscreen(bool full);
+    void redrawPausedVideos();
     void updateSize();
     void applyPageCache();
     void applyFilter(const QString &host);
@@ -299,6 +307,8 @@ private:
     bool m_mapped = false;
     bool m_reloadWhenShown = false;
     WebKitUserScript *m_mediaWatch = nullptr;
+    bool m_pageFullscreen = false;
+    Qt::WindowStates m_beforeFullscreen = Qt::WindowNoState;
     bool m_pageCacheDefault = true;
 
     // Frames. GUI thread: m_pending (WebKit's newest frame, not yet in the

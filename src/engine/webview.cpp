@@ -598,6 +598,7 @@ void WebView::attachToWindow(QQuickWindow *window)
     if (m_window)
         disconnect(m_window, nullptr, this, nullptr);
     m_window = window;
+    connect(window, &QWindow::windowStateChanged, this, &WebView::updateFullscreenState);
     connect(window, &QQuickWindow::frameSwapped, this, [this] {
         if (m_ackQueued.fetchAndStoreOrdered(0))
             frameShown();
@@ -852,6 +853,7 @@ void WebView::createWebView()
 
     WPEView *view = wpeView();
     setViewSink(view, this);
+    updateFullscreenState();
     setViewScale(view, m_window->effectiveDevicePixelRatio());
     updateSize();
     setViewActive(view, m_window->isActive());
@@ -910,6 +912,15 @@ void WebView::destroyWebView()
 
 void WebView::connectSignals()
 {
+    g_signal_connect(m_webView, "enter-fullscreen", G_CALLBACK(+[](WebKitWebView *, WebView *self) -> gboolean {
+        self->setPageFullscreen(true);
+        return FALSE; // WPE asks the toplevel (setFullscreen below)
+    }), this);
+    g_signal_connect(m_webView, "leave-fullscreen", G_CALLBACK(+[](WebKitWebView *, WebView *self) -> gboolean {
+        self->setPageFullscreen(false);
+        self->redrawPausedVideos();
+        return FALSE;
+    }), this);
     g_signal_connect(m_webView, "decide-policy", G_CALLBACK(onDecidePolicy), this);
     g_signal_connect(m_webView, "load-changed", G_CALLBACK(onLoadChanged), this);
     g_signal_connect(m_webView, "load-failed", G_CALLBACK(onLoadFailed), this);
@@ -1059,6 +1070,67 @@ void WebView::geometryChange(const QRectF &newGeometry, const QRectF &oldGeometr
     QQuickItem::geometryChange(newGeometry, oldGeometry);
     if (newGeometry.size() != oldGeometry.size())
         updateSize();
+}
+
+// WebKit rebuilds a video's layer when the element leaves fullscreen, and a
+// paused video has no new frame to put in it: its box stayed empty until
+// playback resumed. Seeking a paused video to where it already is makes
+// WebKit present that frame again. An isolated script world, so the page
+// cannot replace what it calls; two animation frames, so the new layout is
+// in place.
+void WebView::redrawPausedVideos()
+{
+    if (!m_webView)
+        return;
+    static const char script[] =
+        "requestAnimationFrame(() => requestAnimationFrame(() => {"
+        " for (const video of document.querySelectorAll('video'))"
+        "  if (video.paused && !video.seeking && video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA)"
+        "   video.currentTime = video.currentTime;"
+        "}));";
+    webkit_web_view_evaluate_javascript(m_webView, script, -1, "omaweb", nullptr, nullptr, nullptr, nullptr);
+}
+
+void WebView::setPageFullscreen(bool full)
+{
+    if (full != m_pageFullscreen) {
+        m_pageFullscreen = full;
+        Q_EMIT pageFullscreenChanged();
+    }
+}
+
+bool WebView::setFullscreen(bool full)
+{
+    if (!m_window)
+        return false;
+    // Fullscreen is added to the window's states and taken off again.
+    // Replacing them dropped "maximized" on the way in: Qt asked the
+    // compositor to unmaximize, and the window came back unmaximized (in
+    // labwc with the title bar it hides only on maximized windows).
+    const Qt::WindowStates states = m_window->windowStates();
+    if (full) {
+        if (!(states & Qt::WindowFullScreen))
+            m_beforeFullscreen = states;
+        m_window->setWindowStates(states | Qt::WindowFullScreen);
+    } else {
+        m_window->setWindowStates(m_beforeFullscreen & ~Qt::WindowFullScreen);
+    }
+    updateFullscreenState();
+    return true;
+}
+
+// WebKit learns the window's state, whoever changed it, so a page's
+// fullscreen ends when the compositor leaves fullscreen.
+void WebView::updateFullscreenState()
+{
+    auto *view = wpeView();
+    if (!view || !m_window)
+        return;
+    auto *top = wpe_view_get_toplevel(view);
+    const auto state = wpe_toplevel_get_state(top);
+    const bool full = m_window->windowStates() & Qt::WindowFullScreen;
+    wpe_toplevel_state_changed(top, static_cast<WPEToplevelState>(
+        full ? state | WPE_TOPLEVEL_STATE_FULLSCREEN : state & ~WPE_TOPLEVEL_STATE_FULLSCREEN));
 }
 
 void WebView::updateSize()

@@ -63,12 +63,12 @@ Window {
         id: webPage
         anchors.left: parent.left
         anchors.right: parent.right
-        anchors.top: (window.phone || OmawebApp.appMode) ? parent.top : bar.bottom
+        anchors.top: (window.phone || OmawebApp.appMode || pageFullscreen) ? parent.top : bar.bottom
         anchors.bottom: parent.bottom
         // On phones the bar floats; the page always keeps the strip's height
         // free at the bottom (or the whole bar before there is a page).
         // In --app mode the browser bar is hidden and the page fills the window.
-        anchors.bottomMargin: OmawebApp.appMode ? 0 : (window.phone ? (bar.started ? bar.stripHeight : bar.height) : 0)
+        anchors.bottomMargin: (OmawebApp.appMode || pageFullscreen) ? 0 : (window.phone ? (bar.started ? bar.stripHeight : bar.height) : 0)
         focus: true
         // Before the first page: the plain window.
         opacity: url === "" || url === "about:blank" ? 0 : 1
@@ -85,7 +85,8 @@ Window {
 
     BrowserBar {
         id: bar
-        visible: !OmawebApp.appMode
+        // Hidden in --app mode; a fullscreen video has the whole window.
+        visible: !OmawebApp.appMode && !webPage.pageFullscreen
         layer.enabled: OmawebApp.barLayer
         anchors.left: parent.left
         anchors.right: parent.right
