@@ -66,7 +66,7 @@ Signals: `loadFailed(uri, message)`, `webProcessTerminated()`.
 `omaweb --resident URL` (or an empty
 `~/.config/omaweb/resident`) makes closing the main window hide it; the next
 open is immediate. While every window is hidden, the page process is
-stopped after five minutes (`--idle-trim-minutes N`, 0 = never) or at once
+stopped after one minute on devices with at most 2 GiB of RAM, or five minutes otherwise (`--idle-trim-minutes N`, 0 = never) or at once
 on a low-memory warning (GLib's memory monitor). Opening again reloads the
 last page. `omaweb --daemon` starts hidden with the network session and the
 content filter ready; the page process starts with the first window shown,

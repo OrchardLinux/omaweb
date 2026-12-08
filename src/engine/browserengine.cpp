@@ -63,13 +63,28 @@ const char *BrowserEngine::mobileUserAgent()
            "Mobile/15E148 Safari/604.1";
 }
 
-bool BrowserEngine::lowMemoryDevice()
+static qint64 physicalMemory()
 {
     const long pages = sysconf(_SC_PHYS_PAGES);
     const long pageSize = sysconf(_SC_PAGE_SIZE);
-    if (pages <= 0 || pageSize <= 0)
-        return false;
-    return qint64(pages) * pageSize <= qint64(1) << 30;
+    return pages > 0 && pageSize > 0 ? qint64(pages) * pageSize : 0;
+}
+
+bool BrowserEngine::lowMemoryDevice()
+{
+    const qint64 bytes = physicalMemory();
+    return bytes > 0 && bytes <= (qint64(2) << 30);
+}
+
+static WebKitMemoryPressureSettings *pressureSettings(unsigned limitMiB, double conservative, double strict, double interval)
+{
+    auto *settings = webkit_memory_pressure_settings_new();
+    webkit_memory_pressure_settings_set_memory_limit(settings, limitMiB);
+    webkit_memory_pressure_settings_set_kill_threshold(settings, 0);
+    webkit_memory_pressure_settings_set_strict_threshold(settings, strict);
+    webkit_memory_pressure_settings_set_conservative_threshold(settings, conservative);
+    webkit_memory_pressure_settings_set_poll_interval(settings, interval);
+    return settings;
 }
 
 QString BrowserEngine::dataDir()
@@ -237,12 +252,26 @@ void BrowserEngine::prepare()
     const QString cache = profileCacheDir();
     QDir().mkpath(data);
     QDir().mkpath(cache);
+    bool explicitLimit = false;
+    const unsigned limit = OMAWEB_DEV_SWITCH("OMAWEB_MEM_LIMIT_MB").toUInt(&explicitLimit);
+    if (explicitLimit ? limit > 0 : lowMemoryDevice()) {
+        const qint64 bytes = physicalMemory();
+        const bool small = bytes > 0 && bytes <= (qint64(1) << 30);
+        const double overridePoll = OMAWEB_DEV_SWITCH("OMAWEB_MEM_POLL_SECONDS").toDouble();
+        const double poll = qIsFinite(overridePoll) && overridePoll > 0 ? overridePoll : 10.0;
+        auto *netMem = pressureSettings(small ? 64 : 96, 0.60, 0.80, poll);
+        webkit_network_session_set_memory_pressure_settings(netMem);
+        webkit_memory_pressure_settings_free(netMem);
+        auto *webMem = pressureSettings(explicitLimit ? limit : (small ? 384 : 768), 0.70, 0.88, poll);
+        m_context = WEBKIT_WEB_CONTEXT(g_object_new(WEBKIT_TYPE_WEB_CONTEXT, "memory-pressure-settings", webMem, nullptr));
+        webkit_memory_pressure_settings_free(webMem);
+    } else
+        m_context = webkit_web_context_new();
     m_session = createNetworkSession(data, cache);
 #ifdef OMAWEB_DEVELOPER_BUILD
     if (const QString seed = qEnvironmentVariable("OMAWEB_SEED_COOKIES"); !seed.isEmpty())
         seedCookies(webkit_network_session_get_cookie_manager(m_session), seed);
 #endif
-    m_context = webkit_web_context_new();
     // Berkay's choice: a document browser's cache, not a full web browser's.
     webkit_web_context_set_cache_model(m_context, WEBKIT_CACHE_MODEL_DOCUMENT_BROWSER);
     startFilter(cache + QLatin1String("/filters"));

@@ -170,7 +170,7 @@ QString usageText()
         "  --resident               Keep the browser hidden on close; reuse processes\n"
         "  --daemon                 Start hidden in resident mode and prewarm about:blank\n"
         "  --hidden                 Start hidden (implies --resident)\n"
-        "  --idle-trim-minutes N    Stop the hidden page process after N minutes (0=off, default 5)\n"
+        "  --idle-trim-minutes N    Stop the hidden page process after N minutes (0=off, default 1 on <=2 GiB, otherwise 5)\n"
         "  --new-window             Open a new window in the running instance\n"
         "  --app [URL]              Run as a chromeless web app (requires --app-id)\n"
         "  --app-id ID              Desktop/profile id for an isolated web app instance\n"
@@ -202,14 +202,14 @@ bool residentByDefault(const QString &configDirectory)
     return QFileInfo::exists(configDirectory + QLatin1String("/resident"));
 }
 
-double idleTrimMinutesByDefault()
+double idleTrimMinutesByDefault(bool lowMemory)
 {
     const QByteArray raw = qgetenv("OMAWEB_IDLE_TRIM_MINUTES");
     if (!raw.trimmed().isEmpty()) {
         if (auto minutes = parseTrimMinutes(QString::fromLocal8Bit(raw)))
             return *minutes;
     }
-    return defaultIdleTrimMinutes;
+    return lowMemory ? 1 : defaultIdleTrimMinutes;
 }
 
 } // namespace omaweb
