@@ -97,6 +97,7 @@ Window {
         collapse: OmawebApp.testCollapse >= 0 ? OmawebApp.testCollapse : (window.showStrip ? 1 : 0)
         Behavior on collapse { NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
         onExpandRequested: window.collapsed = false
+        onPageMenuRequested: popupLoader.popup().showPageMenu()
     }
 
 

@@ -18,7 +18,9 @@ Item {
     property alias icon: button.icon
     property alias color: button.color
     property string buttonName
+    property alias holdable: button.holdable
     signal clicked()
+    signal pressAndHold()
 
     width: 44 * openness * factor
     height: 46
@@ -35,5 +37,6 @@ Item {
         Accessible.name: cell.buttonName
         opacity: cell.openness * cell.factor
         onClicked: cell.clicked()
+        onPressAndHold: cell.pressAndHold()
     }
 }

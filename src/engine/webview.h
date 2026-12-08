@@ -44,6 +44,8 @@ class WebView : public QQuickItem, public ViewSink
     Q_PROPERTY(bool canGoForward READ canGoForward NOTIFY historyChanged)
     // JavaScript on the current site (remembered per host).
     Q_PROPERTY(bool javascriptEnabled READ javascriptEnabled NOTIFY javascriptChanged)
+    // Desktop pages (the page menu): sites get the desktop user agent.
+    Q_PROPERTY(bool desktopPages READ desktopPages NOTIFY desktopPagesChanged)
     // Whether the content filter is attached to the current page.
     Q_PROPERTY(bool filterActive READ filterActive NOTIFY filterActiveChanged)
     // How frames reach the screen: "gpu-dmabuf", "software-shm",
@@ -101,6 +103,7 @@ public:
     bool canGoBack() const;
     bool canGoForward() const;
     bool javascriptEnabled() const;
+    bool desktopPages() const;
     bool filterActive() const { return m_filterAttached; }
     QString renderPath() const { return m_renderPath; }
     QString renderProblem() const { return m_renderProblem; }
@@ -129,6 +132,8 @@ public:
     Q_INVOKABLE void stop();
     Q_INVOKABLE void reloadOrStop();
     Q_INVOKABLE void toggleJavaScript();
+    // Saves the choice for every window and reloads open pages with it.
+    Q_INVOKABLE void setDesktopPages(bool desktop);
     // Stop the page process (resident mode, memory pressure).
     Q_INVOKABLE void trimWebProcess();
     // Bring a trimmed page back (reloads the last address).
@@ -173,6 +178,7 @@ Q_SIGNALS:
     void progressChanged();
     void historyChanged();
     void javascriptChanged();
+    void desktopPagesChanged();
     void filterActiveChanged();
     void renderPathChanged();
     void trimmedChanged();
@@ -245,6 +251,7 @@ private:
     WebKitSettings *settings() const;
 
     void updateMapped();
+    void reloadForNewSettings();
     void updateSize();
     void applyPageCache();
     void applyFilter(const QString &host);
@@ -290,6 +297,7 @@ private:
     bool m_filterSuspended = false;
     QString m_filterHost;
     bool m_mapped = false;
+    bool m_reloadWhenShown = false;
     WebKitUserScript *m_mediaWatch = nullptr;
     bool m_pageCacheDefault = true;
 
