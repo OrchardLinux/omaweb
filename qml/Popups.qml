@@ -3,7 +3,7 @@
 // (Theme.backdrop) with the menu or dialog centred on it.
 //
 // Menus (App Menu style, 38 pt rows): <select> lists, the long-press menus
-// for links and images. A tap picks and closes; a tap beside the menu
+// for links and images, and the page menu (a long press on Reload). A tap picks and closes; a tap beside the menu
 // closes it. Dialogs (banner-card style, 46 pt buttons, at most one accent
 // button): alert, confirm, prompt, leave this page, HTTP sign-in, the file
 // picker, permission requests and the missing video codecs notice. They
@@ -18,10 +18,10 @@ Item {
 
     required property WebView page
 
-    // "", "select", "link", "image", "script", "auth", "files", "permission",
-    // "codecs"
+    // "", "select", "link", "image", "page", "script", "auth", "files",
+    // "permission", "codecs"
     property string kind: ""
-    readonly property bool menu: kind === "select" || kind === "link" || kind === "image"
+    readonly property bool menu: kind === "select" || kind === "link" || kind === "image" || kind === "page"
     readonly property bool open: kind !== ""
 
     // select
@@ -118,6 +118,9 @@ Item {
         popups.recent = recent
         popups.folder = recent.length === 0 ? popups.home : ""
         popups.kind = "files"
+    }
+    function showPageMenu() {
+        popups.kind = "page"
     }
     function showMediaPlugins(packages) {
         popups.codecPackages = packages
@@ -314,6 +317,15 @@ Item {
                 icon: "download"
                 text: qsTr("Save image")
                 onClicked: { popups.page.saveUri(popups.menuUri); popups.close() }
+            }
+            // page: choices for every window
+            MenuRow {
+                visible: popups.kind === "page"
+                width: parent.width
+                icon: "globe"
+                text: qsTr("Desktop pages")
+                checked: popups.page.desktopPages
+                onClicked: { popups.page.setDesktopPages(!checked); popups.close() }
             }
             MenuRow {
                 visible: popups.kind === "image" && popups.menuLink !== ""

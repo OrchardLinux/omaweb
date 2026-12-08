@@ -8,7 +8,11 @@ Item {
 
     property alias icon: glyph.name
     property alias color: glyph.color
+    // A long press sends pressAndHold() only where the button has one; other
+    // buttons keep the plain click on release.
+    property bool holdable: false
     signal clicked()
+    signal pressAndHold()
 
     implicitWidth: 40
     implicitHeight: 46
@@ -28,5 +32,9 @@ Item {
         id: area
         anchors.fill: parent
         onClicked: button.clicked()
+    }
+    Connections {
+        target: button.holdable ? area : null
+        function onPressAndHold() { button.pressAndHold() }
     }
 }

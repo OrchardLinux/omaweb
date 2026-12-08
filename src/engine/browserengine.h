@@ -65,10 +65,17 @@ public:
     // and WebKit read it.
     static void configureGraphicsEnvironment(bool software);
 
-    static const char *mobileUserAgent();
+    // Desktop or mobile pages: the user's choice in the page menu, else
+    // desktopPagesByDefault. The user agent follows.
+    static bool desktopPagesByDefault(QQuickWindow *window);
+    bool desktopPages(QQuickWindow *window) const;
+    void setDesktopPages(bool desktop);
+    QByteArray userAgentForWindow(QQuickWindow *window) const;
 
 Q_SIGNALS:
     void filterChanged();
+    // The desktop pages choice changed: views take the new user agent.
+    void userAgentChanged();
 #ifdef OMAWEB_DEVELOPER_BUILD
     void cookiesSeeded();
 #endif

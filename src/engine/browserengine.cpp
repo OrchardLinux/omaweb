@@ -1,5 +1,6 @@
 #include "browserengine.h"
 
+#include "../core/browsersettings.h"
 #include "../core/devbuild.h"
 #include "webkitfilterstore.h"
 
@@ -17,6 +18,7 @@
 #include <QOpenGLContext>
 #include <QQuickWindow>
 #include <QSGRendererInterface>
+#include <QScreen>
 #include <QStandardPaths>
 
 #include <sys/statvfs.h>
@@ -56,13 +58,22 @@ BrowserEngine::~BrowserEngine()
     s_instance = nullptr;
 }
 
-const char *BrowserEngine::mobileUserAgent()
+static const char *mobileUserAgent()
 {
     // Berkay Kösebay's choice (omarchy-a#193): sites send their light
     // mobile pages.
     return "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) "
            "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 "
            "Mobile/15E148 Safari/604.1";
+}
+
+static const char *desktopUserAgent()
+{
+    // A released Safari on desktop Linux. YouTube treats WPE 2.54's own
+    // Version/60.5, and any ARM Linux machine name, as a TV browser; a
+    // macOS or Chrome string fails its playback attestation.
+    return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 "
+           "(KHTML, like Gecko) Version/18.6 Safari/605.1.15";
 }
 
 static qint64 physicalMemory()
@@ -89,6 +100,46 @@ QStringList BrowserEngine::missingMediaPackages()
         return list;
     }();
     return missing;
+}
+
+bool BrowserEngine::desktopPagesByDefault(QQuickWindow *window)
+{
+    // A tablet-sized screen (600 points on the short side, the bar's own
+    // phone/tablet line) with the memory for desktop pages: more than the
+    // 1 GiB devices, whose kernels report a little under 1 GiB.
+    QScreen *screen = window ? window->screen() : nullptr;
+    if (!screen || qMin(screen->size().width(), screen->size().height()) < 600)
+        return false;
+    return physicalMemory() > (qint64(3) << 29); // 1.5 GiB
+}
+
+bool BrowserEngine::desktopPages(QQuickWindow *window) const
+{
+    if (const auto chosen = desktopPagesSetting())
+        return *chosen;
+    return desktopPagesByDefault(window);
+}
+
+void BrowserEngine::setDesktopPages(bool desktop)
+{
+    if (!setDesktopPagesSetting(desktop))
+        qWarning("omaweb: cannot save the desktop pages choice in %s", qPrintable(configDir()));
+    Q_EMIT userAgentChanged();
+}
+
+QByteArray BrowserEngine::userAgentForWindow(QQuickWindow *window) const
+{
+    // Developer builds: OMAWEB_UA=desktop|mobile|auto, or a literal string.
+    const QByteArray forced = OMAWEB_DEV_SWITCH("OMAWEB_UA");
+    if (forced == "desktop")
+        return desktopUserAgent();
+    if (forced == "mobile")
+        return mobileUserAgent();
+    if (forced == "auto")
+        return desktopPagesByDefault(window) ? desktopUserAgent() : mobileUserAgent();
+    if (!forced.isEmpty())
+        return forced;
+    return desktopPages(window) ? desktopUserAgent() : mobileUserAgent();
 }
 
 bool BrowserEngine::lowMemoryDevice()

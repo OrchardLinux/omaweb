@@ -1,6 +1,7 @@
 // The bar (expose.pen, "Omaweb"): Back, Forward (only when there is
 // somewhere to go), the address field, the JavaScript button and
 // Reload/Stop, with a 2 pt progress line on the edge next to the page.
+// A long press on Reload opens the page menu.
 // Phones carry it at the bottom, iPads at the top (atBottom).
 //
 // Start: only the field, "Search or enter address". Typing: the field takes
@@ -44,6 +45,8 @@ Rectangle {
     readonly property real buttonsLeft: Math.max(0, 1 - collapse / 0.75)
     readonly property real boxLeft: Math.max(0, Math.min(1, 2 - 2 * collapse))
     signal expandRequested()
+    // A long press on Reload: the page menu (desktop pages).
+    signal pageMenuRequested()
 
     transform: Translate { y: bar.shift }
 
@@ -315,7 +318,9 @@ Rectangle {
             icon: bar.stopShown ? "x" : "rotate-cw"
             shown: bar.controls
             buttonName: bar.stopShown ? qsTr("Stop") : qsTr("Reload")
+            holdable: true
             onClicked: bar.stopShown ? bar.page.stop() : bar.page.reload()
+            onPressAndHold: bar.pageMenuRequested()
         }
     }
 

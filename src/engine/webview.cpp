@@ -502,6 +502,18 @@ void WebView::reloadOrStop()
     loading() ? stop() : reload();
 }
 
+bool WebView::desktopPages() const
+{
+    auto *engine = BrowserEngine::instance();
+    return engine && engine->desktopPages(m_window);
+}
+
+void WebView::setDesktopPages(bool desktop)
+{
+    if (auto *engine = BrowserEngine::instance())
+        engine->setDesktopPages(desktop);
+}
+
 void WebView::toggleJavaScript()
 {
     auto *engine = BrowserEngine::instance();
@@ -803,7 +815,7 @@ void WebView::createWebView()
     }
 #endif
     WebKitSettings *settings = webkit_settings_new();
-    webkit_settings_set_user_agent(settings, BrowserEngine::mobileUserAgent());
+    webkit_settings_set_user_agent(settings, engine->userAgentForWindow(m_window).constData());
     webkit_settings_set_enable_smooth_scrolling(settings, FALSE);
     // Media plays only after a tap (Berkay Kösebay, omarchy-a#193).
     const bool autoplay = OMAWEB_DEV_SWITCH("OMAWEB_ALLOW_AUTOPLAY") == "1";
@@ -847,6 +859,16 @@ void WebView::createWebView()
         wpe_view_focus_in(view);
     connectSignals();
     connect(engine, &BrowserEngine::filterChanged, this, [this] { applyFilter(m_filterHost); });
+    connect(engine, &BrowserEngine::userAgentChanged, this, [this, engine] {
+        auto *s = this->settings();
+        const QByteArray agent = engine->userAgentForWindow(m_window);
+        Q_EMIT desktopPagesChanged();
+        if (!s || agent == webkit_settings_get_user_agent(s))
+            return;
+        webkit_settings_set_user_agent(s, agent.constData());
+        if (!url().isEmpty() && url() != QLatin1String("about:blank"))
+            webkit_web_view_reload(m_webView);
+    });
     applyPageCache();
     updateMapped();
 

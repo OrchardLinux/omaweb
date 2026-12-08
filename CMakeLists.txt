@@ -22,6 +22,7 @@ add_compile_definitions(QT_NO_KEYWORDS)
 # content filter's cache plan, command line, resident policy, single instance.
 add_library(omaweb_core STATIC
     src/core/address.cpp src/core/address.h
+    src/core/browsersettings.cpp src/core/browsersettings.h
     src/core/devbuild.h
     src/core/filtercache.cpp src/core/filtercache.h
     src/core/options.cpp src/core/options.h

@@ -1,0 +1,18 @@
+// Browser-wide choices the user makes in the page menu, kept as small
+// files in the configuration directory like the resident marker.
+#pragma once
+
+#include "siteprefs.h"
+
+#include <QString>
+
+#include <optional>
+
+namespace omaweb {
+
+// Desktop pages ("desktop-pages": "on" or "off"). Unset (no file): the
+// device decides, see BrowserEngine::desktopPagesByDefault.
+std::optional<bool> desktopPagesSetting(const QString &directory = configDir());
+bool setDesktopPagesSetting(bool desktop, const QString &directory = configDir());
+
+} // namespace omaweb
