@@ -145,7 +145,7 @@ public:
     Q_INVOKABLE void toggleJavaScript();
     // Saves the choice for every window and reloads open pages with it.
     Q_INVOKABLE void setDesktopPages(bool desktop);
-    Q_INVOKABLE void setWebGPU(bool enabled);
+    Q_INVOKABLE bool setWebGPU(bool enabled);
     // Stop the page process (resident mode, memory pressure).
     Q_INVOKABLE void trimWebProcess();
     // Bring a trimmed page back (reloads the last address).

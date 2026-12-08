@@ -76,7 +76,8 @@ public:
     // when this WebKit has the feature at all.
     static bool webGPUAvailable();
     bool webGPU() const;
-    void setWebGPU(bool enabled);
+    // False (and nothing changes) when the choice cannot be saved.
+    bool setWebGPU(bool enabled);
 
 Q_SIGNALS:
     void filterChanged();

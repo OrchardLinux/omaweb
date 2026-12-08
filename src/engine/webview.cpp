@@ -525,10 +525,10 @@ bool WebView::webGPU() const
     return engine && engine->webGPU();
 }
 
-void WebView::setWebGPU(bool enabled)
+bool WebView::setWebGPU(bool enabled)
 {
-    if (auto *engine = BrowserEngine::instance())
-        engine->setWebGPU(enabled);
+    auto *engine = BrowserEngine::instance();
+    return engine && engine->setWebGPU(enabled);
 }
 
 static void applyWebGPU(WebKitSettings *settings, bool enabled)
@@ -892,8 +892,7 @@ void WebView::createWebView()
         Q_EMIT webGPUChanged();
         if (auto *s = this->settings(); s && BrowserEngine::webGPUAvailable()) {
             applyWebGPU(s, engine->webGPU());
-            if (!url().isEmpty() && url() != QLatin1String("about:blank"))
-                webkit_web_view_reload(m_webView);
+            reloadForNewSettings();
         }
     });
     connect(engine, &BrowserEngine::userAgentChanged, this, [this, engine] {
