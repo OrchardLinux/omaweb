@@ -89,6 +89,7 @@ reference, until the interface answers it through `WebView`:
 | location, notifications, camera, microphone | `permission-request`, `query-permission-state` | `answerPermission`, kept per site in `~/.config/omaweb/permissions` |
 | a notification | `show-notification` | sent to the shell's notification centre over D-Bus |
 | a download | the session's `download-started`, unsupported types | the download row; files go to `~/Downloads` |
+| a cookie | the session's cookie manager | kept across launches in `~/.local/share/omaweb/cookies.sqlite` |
 | long press on a link or image | `context-menu` (a long press sends WebKit a secondary click) | `load`, `copyText`, `copyImage`, `saveUri` |
 
 A `<select multiple>` is drawn by WebKit inside the page as a list box and

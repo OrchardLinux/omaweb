@@ -294,6 +294,11 @@ void BrowserEngine::prepare()
     } else
         m_context = webkit_web_context_new();
     m_session = createNetworkSession(data, cache);
+    // Sites stay logged in across launches, like every other browser.
+    if (OMAWEB_DEV_SWITCH("OMAWEB_EPHEMERAL_COOKIES") != "1")
+        webkit_cookie_manager_set_persistent_storage(webkit_network_session_get_cookie_manager(m_session),
+                                                     QFile::encodeName(data + QLatin1String("/cookies.sqlite")).constData(),
+                                                     WEBKIT_COOKIE_PERSISTENT_STORAGE_SQLITE);
 #ifdef OMAWEB_DEVELOPER_BUILD
     if (const QString seed = qEnvironmentVariable("OMAWEB_SEED_COOKIES"); !seed.isEmpty())
         seedCookies(webkit_network_session_get_cookie_manager(m_session), seed);
