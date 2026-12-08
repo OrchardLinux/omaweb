@@ -57,6 +57,10 @@ public:
     // /usr/share/omaweb, or OMAWEB_DATA_DIR (running from a checkout).
     static QString dataDir();
 
+    // Graphics defaults for small devices, set in the environment before Qt
+    // and WebKit read it.
+    static void configureGraphicsEnvironment(bool software);
+
     static const char *mobileUserAgent();
 
 Q_SIGNALS:

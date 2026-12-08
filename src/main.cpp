@@ -165,6 +165,7 @@ int main(int argc, char **argv)
     // its software renderer (shared memory -> QPainter); Vulkan would mean a
     // copy per frame.
     const bool software = qgetenv("OMAWEB_RENDERER") == "software" || qgetenv("QT_QUICK_BACKEND") == "software";
+    omaweb::BrowserEngine::configureGraphicsEnvironment(software);
     if (!software && OMAWEB_DEV_SWITCH("OMAWEB_GL_DEPTH_STENCIL") != "1") {
         // The opaque window clips only axis-aligned rectangles.
         auto format = QSurfaceFormat::defaultFormat();
