@@ -151,12 +151,17 @@ Item {
             popups.page.answerPermission(false)
     }
 
-    FolderListModel {
-        id: folderModel
-        folder: popups.folder !== "" ? popups.folder : popups.home
-        showDirsFirst: true
-        showDotAndDotDot: false
-        showHidden: false
+    // The folder listing exists only while the file chooser is open.
+    readonly property var folderModel: folderInstantiator.object
+    Instantiator {
+        id: folderInstantiator
+        active: popups.kind === "files"
+        delegate: FolderListModel {
+            folder: popups.folder !== "" ? popups.folder : popups.home
+            showDirsFirst: true
+            showDotAndDotDot: false
+            showHidden: false
+        }
     }
 
     // --- menus ---------------------------------------------------------------
@@ -258,7 +263,13 @@ Item {
                 width: parent.width
                 icon: "external-link"
                 text: qsTr("Open")
-                onClicked: { popups.close(); popups.page.load(popups.menuLink) }
+                onClicked: {
+                    // close() can unload this item: take what it needs first.
+                    const page = popups.page
+                    const uri = popups.menuLink
+                    popups.close()
+                    page.load(uri)
+                }
             }
             MenuRow {
                 visible: popups.kind === "link"
@@ -272,7 +283,12 @@ Item {
                 width: parent.width
                 icon: "image"
                 text: qsTr("Open image")
-                onClicked: { popups.close(); popups.page.load(popups.menuUri) }
+                onClicked: {
+                    const page = popups.page
+                    const uri = popups.menuUri
+                    popups.close()
+                    page.load(uri)
+                }
             }
             MenuRow {
                 visible: popups.kind === "image"
@@ -431,7 +447,7 @@ Item {
                     font.pixelSize: 11
                     color: Theme.sec
                     elide: Text.ElideMiddle
-                    text: popups.folder === "" ? qsTr("RECENT FILES") : folderModel.folder.toString().replace(/^file:\/\//, "")
+                    text: popups.folder === "" || !popups.folderModel ? qsTr("RECENT FILES") : popups.folderModel.folder.toString().replace(/^file:\/\//, "")
                 }
             }
             Repeater {
@@ -468,14 +484,14 @@ Item {
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
                 // Only while browsing: a hidden picker lists no folder.
-                model: popups.kind === "files" && popups.folder !== "" ? folderModel : null
+                model: popups.kind === "files" && popups.folder !== "" ? popups.folderModel : null
                 header: FileRow {
                     width: folderList.width
-                    visible: folderModel.folder.toString() !== "file:///"
+                    visible: !!popups.folderModel && popups.folderModel.folder.toString() !== "file:///"
                     height: visible ? 52 : 0
                     name: ".."
                     iconName: "folder"
-                    onClicked: popups.folder = folderModel.parentFolder.toString()
+                    onClicked: popups.folder = popups.folderModel.parentFolder.toString()
                 }
                 delegate: FileRow {
                     required property string filePath
