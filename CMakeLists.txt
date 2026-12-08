@@ -11,9 +11,10 @@ option(OMAWEB_BUILD_APP "Build the browser (needs wpewebkit 2.54 with WPE Platfo
 option(OMAWEB_BUILD_TESTS "Build the unit tests" ON)
 # Test hooks: the control socket (--enable-control, --eval), separate profiles,
 # cookie seeds and the OMAWEB_* engine switches. Release builds leave them out.
-# Pages on a Wayland subsurface instead of Qt textures. It uses Qt's private
-# Wayland client API, so the browser must be rebuilt for every Qt release.
-option(OMAWEB_WAYLAND_SUBSURFACE "Present pages on a Wayland subsurface (Qt private API)" ON)
+# Pages on a Wayland subsurface instead of Qt textures: opt-in until it shows
+# a gain on the weakest devices. It uses Qt's private Wayland client API, so
+# a browser built with it must be rebuilt for every Qt release.
+option(OMAWEB_WAYLAND_SUBSURFACE "Present pages on a Wayland subsurface (Qt private API)" OFF)
 option(OMAWEB_DEVELOPER_BUILD "Build in the test hooks (never for release packages)" OFF)
 
 find_package(Qt6 6.5 REQUIRED COMPONENTS Core Network)

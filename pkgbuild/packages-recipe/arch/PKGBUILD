@@ -30,7 +30,7 @@ sha256sums=('SHA256')
 build() {
     cmake -S "omaweb-${_commit}" -B build -G Ninja \
         -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
-        -DOMAWEB_DEVELOPER_BUILD=OFF
+        -DOMAWEB_DEVELOPER_BUILD=OFF -DOMAWEB_WAYLAND_SUBSURFACE=OFF
     cmake --build build
 }
 

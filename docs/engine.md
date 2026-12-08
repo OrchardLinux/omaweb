@@ -21,7 +21,8 @@ of GObject classes an embedder can subclass. Omaweb ships its own platform
 and `WPEInputMethodContext` whose `render_buffer` hands every frame to the
 `WebView` item.
 
-* **Wayland subsurface:** on Wayland with a usable DRM render node, linux-dmabuf
+* **Wayland subsurface (opt-in, `-DOMAWEB_WAYLAND_SUBSURFACE=ON`):** on
+  Wayland with a usable DRM render node, linux-dmabuf
   v3+, viewporter and compositor v4+, WPE renders into GPU buffers while Qt
   draws the chrome in software. Each new pool buffer is imported once.
   A child surface takes the page damage in buffer pixels and uses a viewport
@@ -45,11 +46,12 @@ and `WPEInputMethodContext` whose `render_buffer` hands every frame to the
   reports them in `renderPath` (`mixed-…`) with the reason in
   `renderProblem`, and logs it once.
 
-A fresh process probes the Wayland path by default. `OMAWEB_RENDERER=opengl`
-(in developer builds also `OMAWEB_WAYLAND_SUBSURFACE=0`) uses Qt textures.
-The path needs Qt's private Wayland client API, so the browser has to be
-rebuilt for each Qt release; `-DOMAWEB_WAYLAND_SUBSURFACE=OFF` builds
-without it.
+The Wayland path is off by default: `-DOMAWEB_WAYLAND_SUBSURFACE=ON` builds
+it in, until measurements show a gain on the weakest devices. It needs Qt's
+private Wayland client API, so such a browser has to be rebuilt for each Qt
+release. Built in, a fresh process probes it; `OMAWEB_RENDERER=opengl` (in
+developer builds also `OMAWEB_WAYLAND_SUBSURFACE=0`) uses Qt textures. A
+frame the subsurface cannot take goes the Qt way.
 Screenshot captures also use Qt presentation. Explicit `OMAWEB_RENDERER=software`
 or `QT_QUICK_BACKEND=software` selects the shared-memory path. With control
 enabled, `--info` reports `waylandSubsurface` for the currently displayed frame.

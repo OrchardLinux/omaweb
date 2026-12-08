@@ -179,7 +179,7 @@ int main(int argc, char **argv)
     const bool cpuGL = forceSoftwareGL == "1" || forceSoftwareGL == "yes" || forceSoftwareGL == "y"
         || forceSoftwareGL == "true" || forceSoftwareGL == "t";
     const bool direct = !cpuGL && !software && qgetenv("OMAWEB_RENDERER") != "opengl"
-        && OMAWEB_DEV_SWITCH("OMAWEB_WAYLAND_SUBSURFACE") != "0" && qEnvironmentVariableIsEmpty("OMAWEB_SCREENSHOT")
+        && OMAWEB_DEV_SWITCH("OMAWEB_WAYLAND_SUBSURFACE") != "0" && OMAWEB_DEV_SWITCH("OMAWEB_SCREENSHOT").isEmpty()
         && qgetenv("WEBKIT_SKIA_ENABLE_CPU_RENDERING") != "1" && browser.enableWaylandSubsurfaces();
     if (direct) {
         QQuickWindow::setDefaultAlphaBuffer(true);
