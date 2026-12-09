@@ -39,11 +39,6 @@ std::optional<bool> desktopPagesSetting(const QString &directory)
     return std::nullopt;
 }
 
-bool setDesktopPagesSetting(bool desktop, const QString &directory)
-{
-    return writeWord(directory + QLatin1String("/desktop-pages"), desktop ? QStringLiteral("on") : QStringLiteral("off"));
-}
-
 bool webGPUSetting(const QString &directory)
 {
     return QFileInfo::exists(directory + QLatin1String("/webgpu"));

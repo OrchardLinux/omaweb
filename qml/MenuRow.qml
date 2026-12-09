@@ -1,5 +1,6 @@
 // A 38 pt menu row (the launcher's App Menu): an optional 15 pt glyph, a
-// 12 pt label, an accent check on the chosen option.
+// 12 pt label, an accent check on the chosen option. A detail (what the
+// row applies to) goes on a second, smaller line, elided in the middle.
 import QtQuick
 import Omaweb
 
@@ -7,16 +8,17 @@ Item {
     id: row
 
     property alias text: label.text
+    property string detail
     property string icon
     property bool checked: false
     // A group heading inside a <select>: not an option.
     property bool heading: false
     signal clicked()
 
-    implicitHeight: 38
+    implicitHeight: detail === "" ? 38 : 48
     opacity: enabled || heading ? 1 : 0.5
     Accessible.role: heading ? Accessible.StaticText : Accessible.MenuItem
-    Accessible.name: label.text
+    Accessible.name: detail === "" ? label.text : label.text + " " + detail
     Accessible.checked: checked
     Accessible.onPressAction: row.clicked()
 
@@ -33,14 +35,26 @@ Item {
         x: 10
         anchors.verticalCenter: parent.verticalCenter
     }
-    T {
-        id: label
+    Column {
         x: glyph.visible ? 35 : 10
         width: parent.width - x - (check.visible ? 34 : 10)
         anchors.verticalCenter: parent.verticalCenter
-        font.pixelSize: 12
-        font.bold: row.heading
-        color: row.heading ? Theme.sec : Theme.bright
+        spacing: 2
+        T {
+            id: label
+            width: parent.width
+            font.pixelSize: 12
+            font.bold: row.heading
+            color: row.heading ? Theme.sec : Theme.bright
+        }
+        T {
+            visible: row.detail !== ""
+            width: parent.width
+            text: row.detail
+            font.pixelSize: 10
+            color: Theme.sec
+            elide: Text.ElideMiddle
+        }
     }
     Icon {
         id: check

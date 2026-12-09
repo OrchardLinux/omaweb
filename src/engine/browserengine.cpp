@@ -41,6 +41,7 @@ BrowserEngine *BrowserEngine::instance()
 BrowserEngine::BrowserEngine(const QString &profileSlug, QObject *parent)
     : QObject(parent)
     , m_profileSlug(profileSlug)
+    , m_desktopPagesSetting(desktopPagesSetting())
 {
     Q_ASSERT(!s_instance);
     s_instance = this;
@@ -114,21 +115,21 @@ bool BrowserEngine::desktopPagesByDefault(QQuickWindow *window)
     return physicalMemory() > (qint64(3) << 29); // 1.5 GiB
 }
 
-bool BrowserEngine::desktopPages(QQuickWindow *window) const
+bool BrowserEngine::desktopPagesDefault(QQuickWindow *window) const
 {
-    if (const auto chosen = desktopPagesSetting())
-        return *chosen;
+    if (m_desktopPagesSetting)
+        return *m_desktopPagesSetting;
     return desktopPagesByDefault(window);
 }
 
-void BrowserEngine::setDesktopPages(bool desktop)
+bool BrowserEngine::desktopPages(QQuickWindow *window, const QString &host) const
 {
-    if (!setDesktopPagesSetting(desktop))
-        qWarning("omaweb: cannot save the desktop pages choice in %s", qPrintable(configDir()));
-    Q_EMIT userAgentChanged();
+    if (const auto chosen = m_desktopPages.choice(host))
+        return *chosen;
+    return desktopPagesDefault(window);
 }
 
-QByteArray BrowserEngine::userAgentForWindow(QQuickWindow *window) const
+QByteArray BrowserEngine::userAgentForWindow(QQuickWindow *window, const QString &host) const
 {
     // Developer builds: OMAWEB_UA=desktop|mobile|auto, or a literal string.
     const QByteArray forced = OMAWEB_DEV_SWITCH("OMAWEB_UA");
@@ -140,7 +141,7 @@ QByteArray BrowserEngine::userAgentForWindow(QQuickWindow *window) const
         return desktopPagesByDefault(window) ? desktopUserAgent() : mobileUserAgent();
     if (!forced.isEmpty())
         return forced;
-    return desktopPages(window) ? desktopUserAgent() : mobileUserAgent();
+    return desktopPages(window, host) ? desktopUserAgent() : mobileUserAgent();
 }
 
 // Stock WPE 2.54 lists the WebGPU feature too, but has no backend behind

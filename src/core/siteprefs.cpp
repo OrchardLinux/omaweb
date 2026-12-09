@@ -226,4 +226,90 @@ bool SitePermissions::remember(const QString &rawHost, const QString &rawKind, b
     return true;
 }
 
+DesktopPagesPrefs::DesktopPagesPrefs(const QString &directory)
+    : m_directory(directory)
+{
+    reload();
+}
+
+QString DesktopPagesPrefs::filePath() const
+{
+    return m_directory + QLatin1String("/desktop-pages-sites");
+}
+
+void DesktopPagesPrefs::reload()
+{
+    m_choices = read(filePath());
+}
+
+QHash<QString, bool> DesktopPagesPrefs::read(const QString &path)
+{
+    QHash<QString, bool> choices;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+        return choices;
+    const QStringList lines = QString::fromUtf8(file.readAll()).split(QLatin1Char('\n'));
+    for (const QString &line : lines) {
+        const QStringList fields = line.section(QLatin1Char('#'), 0, 0).simplified().split(QLatin1Char(' '), Qt::SkipEmptyParts);
+        if (fields.size() != 2)
+            continue;
+        const QString host = normalizeHost(fields[0]);
+        const QString value = fields[1].toLower();
+        if (host.isEmpty() || (value != QLatin1String("on") && value != QLatin1String("off")))
+            continue;
+        choices.insert(host, value == QLatin1String("on"));
+    }
+    return choices;
+}
+
+std::optional<bool> DesktopPagesPrefs::choice(const QString &host) const
+{
+    const auto it = m_choices.constFind(normalizeHost(host));
+    if (it == m_choices.constEnd())
+        return std::nullopt;
+    return *it;
+}
+
+bool DesktopPagesPrefs::setChoice(const QString &rawHost, std::optional<bool> desktop, QString *error)
+{
+    const QString host = normalizeHost(rawHost);
+    if (host.isEmpty() || host.contains(QLatin1Char(' '))) {
+        if (error)
+            *error = QStringLiteral("no host");
+        return false;
+    }
+    if (!QDir().mkpath(m_directory)) {
+        if (error)
+            *error = QStringLiteral("cannot create %1").arg(m_directory);
+        return false;
+    }
+    FileLock lock(m_directory + QLatin1String("/.desktop-pages-lock"));
+    if (!lock.locked()) {
+        if (error)
+            *error = QStringLiteral("cannot lock %1").arg(filePath());
+        return false;
+    }
+    QHash<QString, bool> choices = read(filePath());
+    if (desktop)
+        choices.insert(host, *desktop);
+    else
+        choices.remove(host);
+
+    QStringList lines;
+    for (auto it = choices.constBegin(); it != choices.constEnd(); ++it)
+        lines.append(it.key() + (it.value() ? QLatin1String(" on") : QLatin1String(" off")));
+    std::sort(lines.begin(), lines.end());
+    QByteArray contents;
+    for (const QString &line : std::as_const(lines))
+        contents += line.toUtf8() + '\n';
+    QSaveFile file(filePath());
+    if (!file.open(QIODevice::WriteOnly) || file.write(contents) != contents.size() || !file.commit()) {
+        if (error)
+            *error = file.errorString();
+        return false;
+    }
+    m_choices = choices;
+    return true;
+}
+
 } // namespace omaweb
