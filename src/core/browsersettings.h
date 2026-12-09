@@ -15,7 +15,8 @@ namespace omaweb {
 // Unset (no file): mobile pages, see BrowserEngine::desktopPagesDefault.
 std::optional<bool> desktopPagesSetting(const QString &directory = configDir());
 
-// WebGPU (experimental, off by default): an empty "webgpu" file turns it on.
+// WebGPU (experimental): off, with no hidden switch, until the page options
+// menu has a designed row for it.
 bool webGPUSetting(const QString &directory = configDir());
 bool setWebGPUSetting(bool enabled, const QString &directory = configDir());
 

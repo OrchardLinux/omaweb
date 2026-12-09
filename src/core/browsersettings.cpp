@@ -41,15 +41,20 @@ std::optional<bool> desktopPagesSetting(const QString &directory)
 
 bool webGPUSetting(const QString &directory)
 {
-    return QFileInfo::exists(directory + QLatin1String("/webgpu"));
+    // No hidden switch: WebGPU stays off until the page options menu has a
+    // row for it (designed), shown where the WebKit can do WebGPU.
+    Q_UNUSED(directory);
+    return false;
 }
 
 bool setWebGPUSetting(bool enabled, const QString &directory)
 {
+    // A "webgpu" file left by an earlier build is removed; turning it on is
+    // not possible without the designed menu row.
     const QString path = directory + QLatin1String("/webgpu");
-    if (!enabled)
-        return !QFileInfo::exists(path) || QFile::remove(path);
-    return writeWord(path, QString());
+    if (QFileInfo::exists(path))
+        QFile::remove(path);
+    return !enabled;
 }
 
 } // namespace omaweb

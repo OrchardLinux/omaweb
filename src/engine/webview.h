@@ -50,8 +50,8 @@ class WebView : public QQuickItem, public ViewSink
     // host): the site gets the desktop user agent.
     Q_PROPERTY(bool desktopPages READ desktopPages NOTIFY desktopPagesChanged)
     // WebGPU (experimental): only where WebKit gives pages a GPU adapter
-    // (BrowserEngine::probeWebGPU). The page options menu has no row for it;
-    // an empty "webgpu" file in the configuration directory turns it on.
+    // (BrowserEngine::probeWebGPU). Off until the page options menu has a
+    // designed row for it (no hidden switch).
     Q_PROPERTY(bool webGPUAvailable READ webGPUAvailable NOTIFY webGPUAvailableChanged)
     Q_PROPERTY(bool webGPU READ webGPU NOTIFY webGPUChanged)
     // The strip for missing video codecs: "" (none), "missing" (Install),
