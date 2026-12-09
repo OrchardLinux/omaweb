@@ -70,28 +70,33 @@ public:
     static void configureGraphicsEnvironment(bool software);
 
     // Desktop or mobile pages: the site's choice in the page menu, else the
-    // browser's default (the "desktop-pages" setting if there is one, else
-    // desktopPagesByDefault). The user agent follows.
-    static bool desktopPagesByDefault(QQuickWindow *window);
-    bool desktopPagesDefault(QQuickWindow *window) const;
-    bool desktopPages(QQuickWindow *window, const QString &host) const;
-    QByteArray userAgentForWindow(QQuickWindow *window, const QString &host) const;
+    // browser's default: the "desktop-pages" setting if there is one, else
+    // mobile pages on every device. The user agent follows.
+    bool desktopPagesDefault() const;
+    bool desktopPages(const QString &host) const;
+    QByteArray userAgentFor(const QString &host) const;
 
     // WebGPU: off unless the user turns it on in the page menu. Available
-    // when this WebKit has the feature at all.
-    static bool webGPUAvailable();
-    bool webGPU() const;
+    // when this WebKit really gives pages a GPU adapter (probeWebGPU).
+    bool webGPUAvailable();
+    // Finds out once, in a hidden page, whether WebGPU works with the
+    // installed WebKit; the answer is kept until WebKit or wgpu-native
+    // changes. Needs the display. Emits webGPUAvailableChanged.
+    void probeWebGPU();
+    bool webGPU();
     // False (and nothing changes) when the choice cannot be saved.
     bool setWebGPU(bool enabled);
 
 Q_SIGNALS:
     void filterChanged();
     void webGPUChanged();
+    void webGPUAvailableChanged();
 #ifdef OMAWEB_DEVELOPER_BUILD
     void cookiesSeeded();
 #endif
 
 private:
+    void finishWebGPUProbe(std::optional<bool> answer);
     QString profileDataDir() const;
     QString profileCacheDir() const;
     void startFilter(const QString &cache);
@@ -114,6 +119,9 @@ private:
     // The "desktop-pages" setting, read once: nothing in the browser writes
     // it (a change by hand applies at the next start).
     std::optional<bool> m_desktopPagesSetting;
+    std::optional<bool> m_webGPUAvailable;
+    WebKitWebView *m_webGPUProbe = nullptr;
+    bool m_webGPUProbeStarted = false;
 };
 
 } // namespace omaweb

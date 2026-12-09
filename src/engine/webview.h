@@ -49,8 +49,9 @@ class WebView : public QQuickItem, public ViewSink
     // Desktop pages on the current site (the page menu, remembered per
     // host): the site gets the desktop user agent.
     Q_PROPERTY(bool desktopPages READ desktopPages NOTIFY desktopPagesChanged)
-    // WebGPU (the page menu, experimental): shown only where WebKit has it.
-    Q_PROPERTY(bool webGPUAvailable READ webGPUAvailable CONSTANT)
+    // WebGPU (the page menu, experimental): shown only where WebKit gives
+    // pages a GPU adapter (BrowserEngine::probeWebGPU).
+    Q_PROPERTY(bool webGPUAvailable READ webGPUAvailable NOTIFY webGPUAvailableChanged)
     Q_PROPERTY(bool webGPU READ webGPU NOTIFY webGPUChanged)
     // Whether the content filter is attached to the current page.
     Q_PROPERTY(bool filterActive READ filterActive NOTIFY filterActiveChanged)
@@ -114,7 +115,7 @@ public:
     bool canGoForward() const;
     bool javascriptEnabled() const;
     bool desktopPages() const;
-    static bool webGPUAvailable();
+    bool webGPUAvailable() const;
     bool webGPU() const;
     bool filterActive() const { return m_filterAttached; }
     bool aboveChrome() const { return m_aboveChrome; }
@@ -200,6 +201,7 @@ Q_SIGNALS:
     void javascriptChanged();
     void desktopPagesChanged();
     void webGPUChanged();
+    void webGPUAvailableChanged();
     void filterActiveChanged();
     void renderPathChanged();
     void aboveChromeChanged();
@@ -282,6 +284,7 @@ private:
     void updateFullscreenState();
     void followScreen();
     void setPageFullscreen(bool full);
+    void watchFullscreenVideo();
     void setSubsurfaceActive(bool);
     void updateSize();
     void applyPageCache();
@@ -329,10 +332,6 @@ private:
     bool m_filterSuspended = false;
     QString m_filterHost;
     bool m_reloadWhenShown = false;
-    // The navigation in progress goes through the history (no restart for
-    // its user agent), or was restarted for it already (at most once).
-    bool m_historyNavigation = false;
-    bool m_userAgentRestarted = false;
     WebKitUserScript *m_mediaWatch = nullptr;
     std::unique_ptr<WaylandSubsurface> m_subsurface;
     bool m_subsurfaceActive = false;

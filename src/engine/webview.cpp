@@ -475,7 +475,6 @@ void WebView::load(const QString &uri)
         Q_EMIT trimmedChanged();
     }
     forceActiveFocus();
-    m_historyNavigation = m_userAgentRestarted = false;
     applyUserAgentFor(omaweb::siteHost(uri));
     webkit_web_view_load_uri(m_webView, uri.toUtf8().constData());
 }
@@ -490,7 +489,6 @@ void WebView::goBack()
 {
     if (!m_webView)
         return;
-    m_historyNavigation = true;
     applyUserAgentFor(historySite(webkit_back_forward_list_get_back_item(webkit_web_view_get_back_forward_list(m_webView))));
     webkit_web_view_go_back(m_webView);
 }
@@ -499,7 +497,6 @@ void WebView::goForward()
 {
     if (!m_webView)
         return;
-    m_historyNavigation = true;
     applyUserAgentFor(historySite(webkit_back_forward_list_get_forward_item(webkit_web_view_get_back_forward_list(m_webView))));
     webkit_web_view_go_forward(m_webView);
 }
@@ -524,7 +521,7 @@ void WebView::reloadOrStop()
 bool WebView::desktopPages() const
 {
     auto *engine = BrowserEngine::instance();
-    return engine && engine->desktopPages(m_window, siteHost());
+    return engine && engine->desktopPages(siteHost());
 }
 
 // A choice equal to the browser's default is forgotten, so the site follows
@@ -535,7 +532,7 @@ void WebView::setDesktopPages(bool desktop)
     const QString host = siteHost();
     if (!engine || host.isEmpty())
         return;
-    const std::optional<bool> choice = desktop == engine->desktopPagesDefault(m_window) ? std::nullopt : std::optional<bool>(desktop);
+    const std::optional<bool> choice = desktop == engine->desktopPagesDefault() ? std::nullopt : std::optional<bool>(desktop);
     QString error;
     if (!engine->desktopPagesPrefs().setChoice(host, choice, &error)) {
         qWarning("omaweb: saving the desktop pages choice: %s", qPrintable(error));
@@ -555,16 +552,17 @@ bool WebView::applyUserAgentFor(const QString &host)
     auto *s = settings();
     if (!engine || !s)
         return false;
-    const QByteArray agent = engine->userAgentForWindow(m_window, host);
+    const QByteArray agent = engine->userAgentFor(host);
     if (agent == webkit_settings_get_user_agent(s))
         return false;
     webkit_settings_set_user_agent(s, agent.constData());
     return true;
 }
 
-bool WebView::webGPUAvailable()
+bool WebView::webGPUAvailable() const
 {
-    return BrowserEngine::webGPUAvailable();
+    auto *engine = BrowserEngine::instance();
+    return engine && engine->webGPUAvailable();
 }
 
 bool WebView::webGPU() const
@@ -832,78 +830,112 @@ static void enableFeatures(WebKitSettings *settings, std::initializer_list<const
 }
 
 // A paused <video> leaving fullscreen through its media controls
-// (webkitExitFullscreen(), which rebuilds the player's rendering) has no new
-// frame for its rebuilt layer: the box stayed empty until playback resumed.
-// A quarter second after such an exit it is sought a step away (backwards,
-// clear of the end) and back to where it was paused; a seek to the time it
-// shows draws nothing. The position is noted while fullscreen: read at the
-// exit, it was the clip's end. Only a <video> that was itself the fullscreen
-// element is repaired (wrapper players keep their frame). Play, a new source,
-// a seek it did not make or a seek in progress stops the repair. A user script
-// in every frame, in an isolated world.
-static QByteArray fullscreenRestoreScript()
+// (webkitExitFullscreen(), which rebuilds the element's compositing layer)
+// has no new frame for its rebuilt layer: the box stays empty until
+// playback resumes. The cause is in WebKit 2.54, not in Omaweb's frame
+// path (which shows WebKit's composited page as it comes): its GStreamer
+// player keeps the video's layer buffer proxy and hands it a frame only when
+// a new sample arrives, so the layer that replaces the fullscreen one gets
+// none while the video is paused. Upstream WebKit fixed it after 2.54
+// (e1e9845061, "Move ownership of CoordinatedPlatformLayerBufferProxy from
+// media player to graphics layer": a new proxy starts with the current
+// frame), and there is no API to ask WebKit for the frame again.
+//
+// So the frame is drawn again the only way a page can: a quarter second
+// after such an exit the video is sought a step away (backwards, clear of
+// the end) and back to where it was paused; a seek to the time it shows
+// draws nothing. The position is noted while fullscreen: read at the exit,
+// it was the clip's end. Only a <video> that was itself the fullscreen
+// element is repaired (wrapper players keep their frame), in the page or a
+// same-origin frame of it. Play, a new source, a seek it did not make or a
+// seek in progress stops the repair.
+//
+// The script runs only in a page that goes fullscreen, when it does
+// (enter-fullscreen), once per document, in an isolated world the page
+// cannot reach; no other page parses anything.
+static const char fullscreenRestoreScript[] =
+    "(() => {"
+    " if (window.omawebFullscreenWatch) return;"
+    " window.omawebFullscreenWatch = true;"
+    " const STEP = 0.25, SAME = 0.01, HAVE_CURRENT_DATA = 2;"
+    " let current = null, video = null, position = null, unwatch = null, cancel = null;"
+    " const listen = (target, types, handler, signal) => {"
+    "  for (const type of types)"
+    "   target.addEventListener(type, event => { if (event.isTrusted) handler(); }, { capture: true, signal });"
+    " };"
+    // The innermost fullscreen element, through same-origin frames.
+    " const fullscreenElement = () => {"
+    "  let doc = document, element = null;"
+    "  for (;;) {"
+    "   const inner = doc.fullscreenElement || doc.webkitFullscreenElement || null;"
+    "   if (!inner) return element;"
+    "   element = inner;"
+    "   let child = null;"
+    "   if (inner.localName === 'iframe') try { child = inner.contentDocument; } catch (e) {}"
+    "   if (!child) return element;"
+    "   doc = child;"
+    "  }"
+    " };"
+    " const note = () => { position = video.paused && !video.ended && !video.seeking ? video.currentTime : null; };"
+    " const seekable = (video, time) => {"
+    "  for (let i = 0; i < video.seekable.length; ++i)"
+    "   if (video.seekable.start(i) <= time && time <= video.seekable.end(i)) return true;"
+    "  return false;"
+    " };"
+    " const restore = (video, position) => {"
+    "  const listening = new AbortController();"
+    "  let wrote = null, timer = 0;"
+    "  const stop = () => { clearTimeout(timer); listening.abort(); cancel = null; };"
+    "  const seek = time => { wrote = time; video.currentTime = time; };"
+    "  cancel = stop;"
+    "  listen(video, ['play', 'emptied'], stop, listening.signal);"
+    "  listen(video, ['seeking'], () => { if (wrote === null || Math.abs(video.currentTime - wrote) > SAME) stop(); }, listening.signal);"
+    "  listen(video, ['seeked'], () => {"
+    "   if (wrote === null || video.seeking || wrote === position) return stop();"
+    "   seek(position);"
+    "  }, listening.signal);"
+    "  timer = setTimeout(() => {"
+    "   const away = position >= STEP ? position - STEP : position + STEP;"
+    "   if (!video.isConnected || !video.paused || video.seeking"
+    "       || video.readyState < HAVE_CURRENT_DATA"
+    "       || (away > position && !(away + STEP <= video.duration))"
+    "       || !seekable(video, away) || !seekable(video, position)) return stop();"
+    "   seek(away);"
+    "  }, 250);"
+    " };"
+    " const changed = () => {"
+    "  const element = fullscreenElement();"
+    "  if (element === current) return;"
+    "  if (cancel) cancel();"
+    "  if (unwatch) unwatch();"
+    "  const left = video, where = position;"
+    "  current = element;"
+    "  video = element && element.localName === 'video' ? element : null;"
+    "  position = unwatch = null;"
+    "  if (video) {"
+    "   const watching = new AbortController();"
+    "   unwatch = () => watching.abort();"
+    "   listen(video, ['seeking', 'emptied'], () => { position = null; }, watching.signal);"
+    "   listen(video, ['pause', 'play', 'seeked', 'ended'], note, watching.signal);"
+    "   note();"
+    "  }"
+    "  if (!element && left && where !== null && !left.seeking) restore(left, where);"
+    " };"
+    // fullscreenchange reaches the top document for a frame's element too.
+    " listen(window, ['fullscreenchange', 'webkitfullscreenchange'], changed);"
+    " listen(window, ['pagehide'], () => {"
+    "  if (cancel) cancel();"
+    "  if (unwatch) unwatch();"
+    "  current = video = position = unwatch = null;"
+    " });"
+    // WebKit may have made the element fullscreen before this ran.
+    " changed();"
+    "})();";
+
+void WebView::watchFullscreenVideo()
 {
-    static const char script[] =
-        "(() => {"
-        " const STEP = 0.25, SAME = 0.01;"
-        " let current = null, video = null, position = null, unwatch = null, cancel = null;"
-        " const listen = (target, types, handler, signal) => {"
-        "  for (const type of types)"
-        "   target.addEventListener(type, event => { if (event.isTrusted) handler(); }, { capture: true, signal });"
-        " };"
-        " const note = () => { position = video.paused && !video.ended && !video.seeking ? video.currentTime : null; };"
-        " const seekable = (video, time) => {"
-        "  for (let i = 0; i < video.seekable.length; ++i)"
-        "   if (video.seekable.start(i) <= time && time <= video.seekable.end(i)) return true;"
-        "  return false;"
-        " };"
-        " const restore = (video, position) => {"
-        "  const listening = new AbortController();"
-        "  let wrote = null, timer = 0;"
-        "  const stop = () => { clearTimeout(timer); listening.abort(); cancel = null; };"
-        "  const seek = time => { wrote = time; video.currentTime = time; };"
-        "  cancel = stop;"
-        "  listen(video, ['play', 'emptied'], stop, listening.signal);"
-        "  listen(video, ['seeking'], () => { if (wrote === null || Math.abs(video.currentTime - wrote) > SAME) stop(); }, listening.signal);"
-        "  listen(video, ['seeked'], () => {"
-        "   if (wrote === null || video.seeking || wrote === position) return stop();"
-        "   seek(position);"
-        "  }, listening.signal);"
-        "  timer = setTimeout(() => {"
-        "   const away = position >= STEP ? position - STEP : position + STEP;"
-        "   if (!video.isConnected || !video.paused || video.seeking"
-        "       || video.readyState < HTMLMediaElement.HAVE_CURRENT_DATA"
-        "       || (away > position && !(away + STEP <= video.duration))"
-        "       || !seekable(video, away) || !seekable(video, position)) return stop();"
-        "   seek(away);"
-        "  }, 250);"
-        " };"
-        " const changed = () => {"
-        "  const element = document.fullscreenElement || document.webkitFullscreenElement || null;"
-        "  if (element === current) return;"
-        "  if (cancel) cancel();"
-        "  if (unwatch) unwatch();"
-        "  const left = video, where = position;"
-        "  current = element;"
-        "  video = element instanceof HTMLVideoElement ? element : null;"
-        "  position = unwatch = null;"
-        "  if (video) {"
-        "   const watching = new AbortController();"
-        "   unwatch = () => watching.abort();"
-        "   listen(video, ['seeking', 'emptied'], () => { position = null; }, watching.signal);"
-        "   listen(video, ['pause', 'play', 'seeked', 'ended'], note, watching.signal);"
-        "   note();"
-        "  }"
-        "  if (!element && left && where !== null && !left.seeking) restore(left, where);"
-        " };"
-        " listen(window, ['fullscreenchange', 'webkitfullscreenchange'], changed);"
-        " listen(window, ['pagehide'], () => {"
-        "  if (cancel) cancel();"
-        "  if (unwatch) unwatch();"
-        "  current = video = position = unwatch = null;"
-        " });"
-        "})();";
-    return QByteArray(script);
+    if (m_webView)
+        webkit_web_view_evaluate_javascript(m_webView, fullscreenRestoreScript, -1, "omaweb", nullptr, nullptr, nullptr, nullptr);
 }
 
 // Only while video packages are missing (nothing is injected otherwise):
@@ -972,7 +1004,7 @@ void WebView::createWebView()
     }
 #endif
     WebKitSettings *settings = webkit_settings_new();
-    webkit_settings_set_user_agent(settings, engine->userAgentForWindow(m_window, omaweb::siteHost(m_pendingUri)).constData());
+    webkit_settings_set_user_agent(settings, engine->userAgentFor(omaweb::siteHost(m_pendingUri)).constData());
     webkit_settings_set_enable_smooth_scrolling(settings, FALSE);
     // Media plays only after a tap (Berkay Kösebay, omarchy-a#193).
     const bool autoplay = OMAWEB_DEV_SWITCH("OMAWEB_ALLOW_AUTOPLAY") == "1";
@@ -982,7 +1014,7 @@ void WebView::createWebView()
     // Streaming sites pick formats through Media Source and Media Capabilities.
     webkit_settings_set_enable_mediasource(settings, TRUE);
     webkit_settings_set_enable_media_capabilities(settings, TRUE);
-    if (BrowserEngine::webGPUAvailable())
+    if (engine->webGPUAvailable())
         applyWebGPU(settings, engine->webGPU());
     // navigator.storage: sites can see their quota (estimate) and ask to
     // keep their data (persist), as games that cache large assets do.
@@ -994,14 +1026,6 @@ void WebView::createWebView()
     m_pageCacheDefault = pageCache == "1" || (pageCache != "0" && !BrowserEngine::lowMemoryDevice());
 
     m_contentManager = webkit_user_content_manager_new();
-    // The paused-video repair after fullscreen (fullscreenRestoreScript).
-    {
-        static const QByteArray source = fullscreenRestoreScript();
-        WebKitUserScript *script = webkit_user_script_new_for_world(source.constData(), WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
-            WEBKIT_USER_SCRIPT_INJECT_AT_DOCUMENT_START, "omaweb", nullptr, nullptr);
-        webkit_user_content_manager_add_script(m_contentManager, script);
-        webkit_user_script_unref(script);
-    }
     if (!BrowserEngine::missingMediaPackages().isEmpty())
         watchForMedia();
     WebKitWebsitePolicies *policies = webkit_website_policies_new_with_policies("autoplay", autoplay ? WEBKIT_AUTOPLAY_ALLOW : WEBKIT_AUTOPLAY_DENY, nullptr);
@@ -1036,11 +1060,21 @@ void WebView::createWebView()
     connect(engine, &BrowserEngine::filterChanged, this, [this] { applyFilter(m_filterHost); });
     connect(engine, &BrowserEngine::webGPUChanged, this, [this, engine] {
         Q_EMIT webGPUChanged();
-        if (auto *s = this->settings(); s && BrowserEngine::webGPUAvailable()) {
+        if (auto *s = this->settings(); s && engine->webGPUAvailable()) {
             applyWebGPU(s, engine->webGPU());
             reloadForNewSettings();
         }
     });
+    // Known once the probe has answered: a choice saved earlier applies from
+    // the next page on, without reloading this one.
+    connect(engine, &BrowserEngine::webGPUAvailableChanged, this, [this, engine] {
+        if (auto *s = this->settings())
+            applyWebGPU(s, engine->webGPU());
+        Q_EMIT webGPUAvailableChanged();
+        Q_EMIT webGPUChanged();
+    });
+    // Off the first page's critical path.
+    QTimer::singleShot(5000, engine, &BrowserEngine::probeWebGPU);
     applyPageCache();
     updateMapped();
 
@@ -1085,6 +1119,7 @@ void WebView::destroyWebView()
 void WebView::connectSignals()
 {
     g_signal_connect(m_webView, "enter-fullscreen", G_CALLBACK(+[](WebKitWebView *, WebView *self) -> gboolean {
+        self->watchFullscreenVideo();
         self->setPageFullscreen(true);
         return FALSE; // WPE asks the toplevel (setFullscreen below)
     }), this);
@@ -1109,11 +1144,6 @@ void WebView::connectSignals()
     if (auto *engine = BrowserEngine::instance(); engine && engine->networkSession())
         g_signal_connect(engine->networkSession(), "download-started", G_CALLBACK(onDownloadStarted), this);
     g_signal_connect_swapped(m_webView, "notify::uri", G_CALLBACK(+[](WebView *self) {
-        // A new address without a load is a same-document navigation (a
-        // fragment, history.pushState(), Back within the page): no history
-        // load or restart is pending any more.
-        if (!webkit_web_view_is_loading(self->m_webView))
-            self->m_historyNavigation = self->m_userAgentRestarted = false;
         Q_EMIT self->urlChanged();
         Q_EMIT self->javascriptChanged();
     }), this);
@@ -1128,15 +1158,6 @@ void WebView::connectSignals()
 
 gboolean WebView::onDecidePolicy(WebKitWebView *, WebKitPolicyDecision *decision, WebKitPolicyDecisionType type, WebView *self)
 {
-    // A history navigation the page started (history.back()): its user
-    // agent is set when it commits, not by a restart. The frame is not
-    // known here, so the user agent is not changed for it yet.
-    if (type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION) {
-        WebKitNavigationAction *action = webkit_navigation_policy_decision_get_navigation_action(WEBKIT_NAVIGATION_POLICY_DECISION(decision));
-        if (action && webkit_navigation_action_get_navigation_type(action) == WEBKIT_NAVIGATION_TYPE_BACK_FORWARD)
-            self->m_historyNavigation = true;
-        return FALSE;
-    }
     if (type != WEBKIT_POLICY_DECISION_TYPE_RESPONSE)
         return FALSE;
     auto *response = WEBKIT_RESPONSE_POLICY_DECISION(decision);
@@ -1151,24 +1172,16 @@ gboolean WebView::onDecidePolicy(WebKitWebView *, WebKitPolicyDecision *decision
     // document parses its subresources.
     const QString host = omaweb::siteHost(QString::fromUtf8(
         webkit_uri_response_get_uri(webkit_response_policy_decision_get_response(response))));
-    // A link or a redirect to a site with another desktop pages choice: the
-    // request went out with the old user agent. A GET is asked for again
-    // with the site's own (once per navigation); anything else keeps this
-    // response, and the page's later requests get the site's user agent.
-    if (self->applyUserAgentFor(host) && !self->m_historyNavigation && !self->m_userAgentRestarted) {
-        WebKitURIRequest *request = webkit_response_policy_decision_get_request(response);
-        if (request && g_strcmp0(webkit_uri_request_get_http_method(request), "GET") == 0) {
-            self->m_userAgentRestarted = true;
-            g_object_ref(request);
-            webkit_policy_decision_ignore(decision);
-            QMetaObject::invokeMethod(self, [self, request] {
-                if (self->m_webView)
-                    webkit_web_view_load_request(self->m_webView, request);
-                g_object_unref(request);
-            }, Qt::QueuedConnection);
-            return TRUE;
-        }
-    }
+    // The site's desktop or mobile choice. Typed loads, launches and
+    // Back/Forward set it before their request (load(), goBack()); a link or
+    // a redirect into a site with another choice gets it here, from this
+    // document's subresources and scripts on and for every later navigation.
+    // The document itself keeps the response that came: asking for it again
+    // would send its request twice, and a one-time address (an OAuth
+    // redirect's code, an e-mail confirmation or sign-in link) fails the
+    // second time. WebKit 2.54 says whether a navigation is the main frame's
+    // only here, at the response, when the request has already gone out.
+    self->applyUserAgentFor(host);
     self->applyJavaScriptFor(host);
     self->applyFilter(host);
     return FALSE;
@@ -1183,7 +1196,6 @@ void WebView::onLoadChanged(WebKitWebView *, WebKitLoadEvent event, WebView *sel
         // A back/forward-cache restore commits without a network response.
         self->applyFilter(self->siteHost());
         self->applyUserAgentFor(self->siteHost());
-        self->m_historyNavigation = self->m_userAgentRestarted = false;
         Q_EMIT self->javascriptChanged();
         Q_EMIT self->desktopPagesChanged();
     } else if (event == WEBKIT_LOAD_FINISHED && !self->m_ready) {
