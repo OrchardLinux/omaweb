@@ -282,7 +282,6 @@ private:
     void updateFullscreenState();
     void followScreen();
     void setPageFullscreen(bool full);
-    void redrawPausedVideos();
     void setSubsurfaceActive(bool);
     void updateSize();
     void applyPageCache();
