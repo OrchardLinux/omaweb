@@ -17,15 +17,22 @@
 #include <libsoup/soup.h>
 #include <limits>
 #endif
+#include <QDateTime>
+#include <QFile>
 #include <QOpenGLContext>
+#include <QPointer>
+#include <QSaveFile>
+#include <QTimer>
 #include <QQuickWindow>
 #include <QSGRendererInterface>
-#include <QScreen>
 #include <QStandardPaths>
 
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
+
+#include <utility>
 
 namespace omaweb {
 
@@ -49,6 +56,10 @@ BrowserEngine::BrowserEngine(const QString &profileSlug, QObject *parent)
 
 BrowserEngine::~BrowserEngine()
 {
+    if (m_webGPUProbe) {
+        g_signal_handlers_disconnect_matched(m_webGPUProbe, G_SIGNAL_MATCH_ID, g_signal_lookup("load-changed", WEBKIT_TYPE_WEB_VIEW), 0, nullptr, nullptr, nullptr);
+        g_clear_object(&m_webGPUProbe);
+    }
     m_filter.reset();
     m_filterStore.reset();
     if (m_context)
@@ -104,61 +115,171 @@ QStringList BrowserEngine::missingMediaPackages()
     return missing;
 }
 
-bool BrowserEngine::desktopPagesByDefault(QQuickWindow *window)
+// Phone pages by default on every device, tablets included: they are
+// lighter in memory and on the GPU, which every Orchard device is short of
+// (on a 2 GB iPad 5 a heavy game ran at 27 fps with its mobile page and 17
+// with its desktop page, with about 200 MB more swap). The page menu's
+// per-site choice, or a hand-written "desktop-pages" file, gives desktop
+// pages where someone wants them.
+bool BrowserEngine::desktopPagesDefault() const
 {
-    // A tablet-sized screen (600 points on the short side, the bar's own
-    // phone/tablet line) with the memory for desktop pages: more than the
-    // 1 GiB devices, whose kernels report a little under 1 GiB.
-    QScreen *screen = window ? window->screen() : nullptr;
-    if (!screen || qMin(screen->size().width(), screen->size().height()) < 600)
-        return false;
-    return physicalMemory() > (qint64(3) << 29); // 1.5 GiB
+    return m_desktopPagesSetting.value_or(false);
 }
 
-bool BrowserEngine::desktopPagesDefault(QQuickWindow *window) const
-{
-    if (m_desktopPagesSetting)
-        return *m_desktopPagesSetting;
-    return desktopPagesByDefault(window);
-}
-
-bool BrowserEngine::desktopPages(QQuickWindow *window, const QString &host) const
+bool BrowserEngine::desktopPages(const QString &host) const
 {
     if (const auto chosen = m_desktopPages.choice(host))
         return *chosen;
-    return desktopPagesDefault(window);
+    return desktopPagesDefault();
 }
 
-QByteArray BrowserEngine::userAgentForWindow(QQuickWindow *window, const QString &host) const
+QByteArray BrowserEngine::userAgentFor(const QString &host) const
 {
-    // Developer builds: OMAWEB_UA=desktop|mobile|auto, or a literal string.
+    // Developer builds: OMAWEB_UA=desktop|mobile, or a literal string.
     const QByteArray forced = OMAWEB_DEV_SWITCH("OMAWEB_UA");
     if (forced == "desktop")
         return desktopUserAgent();
     if (forced == "mobile")
         return mobileUserAgent();
-    if (forced == "auto")
-        return desktopPagesByDefault(window) ? desktopUserAgent() : mobileUserAgent();
     if (!forced.isEmpty())
         return forced;
-    return desktopPages(window, host) ? desktopUserAgent() : mobileUserAgent();
+    return desktopPages(host) ? desktopUserAgent() : mobileUserAgent();
 }
 
-// Stock WPE 2.54 lists the WebGPU feature too, but has no backend behind
-// it: navigator.gpu stays empty. Orchard's wpewebkit loads wgpu-native for
-// it, so its library being installed is the sign of a working WebGPU.
-bool BrowserEngine::webGPUAvailable()
+// WebGPU needs a backend inside WebKit. Stock WPE 2.54 lists the WebGPU
+// feature but has none: navigator.gpu exists and requestAdapter() gives
+// null, so a menu row would do nothing. Orchard's wpewebkit (aarch64)
+// loads wgpu-native for it, but whether a given WebKit was built with that
+// backend, and whether the device's Vulkan driver then gives an adapter,
+// only a page can tell. So a hidden page asks, once (probeWebGPU), and the
+// answer is kept in the cache directory together with what it depends on:
+// the WebKit library and wgpu-native, by path, size and change time. Where
+// the feature or wgpu-native is missing (every 32-bit device, and aarch64
+// without wgpu-native) nothing is probed at all.
+static bool webGPUPossible()
 {
-    static const bool available = [] {
+    static const bool possible = [] {
         WebKitFeatureList *features = webkit_settings_get_all_features();
         const bool found = webkit_feature_list_find(features, "WebGPU") != nullptr;
         webkit_feature_list_unref(features);
         return found && QFileInfo::exists(QStringLiteral(OMAWEB_LIBDIR "/libwgpu_native.so.0"));
     }();
-    return available;
+    return possible;
 }
 
-bool BrowserEngine::webGPU() const
+static QString fileStamp(const QString &path)
+{
+    const QFileInfo info(path);
+    if (!info.exists())
+        return QStringLiteral("-");
+    return QStringLiteral("%1:%2:%3").arg(info.canonicalFilePath()).arg(info.size()).arg(info.lastModified().toMSecsSinceEpoch());
+}
+
+// What the probe's answer depends on: the WebKit library this browser runs
+// with and wgpu-native.
+static QString webGPUProbeKey()
+{
+    Dl_info info {};
+    const QString webkit = dladdr(reinterpret_cast<void *>(&webkit_get_major_version), &info) && info.dli_fname
+        ? QFile::decodeName(info.dli_fname) : QString();
+    return fileStamp(webkit) + QLatin1Char(' ') + fileStamp(QStringLiteral(OMAWEB_LIBDIR "/libwgpu_native.so.0"));
+}
+
+static QString webGPUProbeFile()
+{
+    return QStandardPaths::writableLocation(QStandardPaths::GenericCacheLocation) + QLatin1String("/omaweb/webgpu-probe");
+}
+
+bool BrowserEngine::webGPUAvailable()
+{
+    if (!m_webGPUAvailable) {
+        if (!webGPUPossible()) {
+            m_webGPUAvailable = false;
+        } else {
+            // "KEY yes|no" from an earlier probe; until there is one, no row.
+            QFile file(webGPUProbeFile());
+            const QString line = file.open(QIODevice::ReadOnly) ? QString::fromUtf8(file.readLine(4096)).trimmed() : QString();
+            const QString key = webGPUProbeKey();
+            if (line.startsWith(key + QLatin1Char(' '))) {
+                m_webGPUAvailable = line.mid(key.size() + 1) == QLatin1String("yes");
+                m_webGPUProbeStarted = true; // already answered
+            } else
+                return false;
+        }
+    }
+    return *m_webGPUAvailable;
+}
+
+void BrowserEngine::probeWebGPU()
+{
+    if (m_webGPUProbeStarted || !m_display || !m_session || webGPUAvailable() || !webGPUPossible())
+        return;
+    m_webGPUProbeStarted = true;
+    WebKitSettings *settings = webkit_settings_new();
+    WebKitFeatureList *features = webkit_settings_get_all_features();
+    if (auto *feature = webkit_feature_list_find(features, "WebGPU"))
+        webkit_settings_set_feature_enabled(settings, feature, TRUE);
+    webkit_feature_list_unref(features);
+    m_webGPUProbe = WEBKIT_WEB_VIEW(g_object_new(WEBKIT_TYPE_WEB_VIEW,
+        "display", m_display, "web-context", m_context, "network-session", m_session, "settings", settings, nullptr));
+    g_object_unref(settings);
+
+    // At most 15 s: a slow first start of the GPU stack is no answer, and
+    // nothing is kept, so the next launch asks again.
+    QTimer::singleShot(15000, this, [this] { finishWebGPUProbe(std::nullopt); });
+
+    // A secure context (localhost) without a request: navigator.gpu is only
+    // there in one.
+    g_signal_connect_data(m_webGPUProbe, "load-changed", G_CALLBACK(+[](WebKitWebView *view, WebKitLoadEvent event, QPointer<BrowserEngine> *engine) {
+        if (event != WEBKIT_LOAD_FINISHED)
+            return;
+        webkit_web_view_call_async_javascript_function(view,
+            "if (!navigator.gpu) return false;"
+            "try { return !!(await navigator.gpu.requestAdapter()); } catch (e) { return false; }",
+            -1, nullptr, nullptr, nullptr, nullptr,
+            [](GObject *source, GAsyncResult *result, gpointer data) {
+                std::unique_ptr<QPointer<BrowserEngine>> engine(static_cast<QPointer<BrowserEngine> *>(data));
+                GError *error = nullptr;
+                JSCValue *value = webkit_web_view_call_async_javascript_function_finish(WEBKIT_WEB_VIEW(source), result, &error);
+                // An error (the page process died on the GPU stack) is a no.
+                bool answer = false;
+                if (value) {
+                    answer = jsc_value_is_boolean(value) && jsc_value_to_boolean(value);
+                    g_object_unref(value);
+                }
+                g_clear_error(&error);
+                if (*engine)
+                    (*engine)->finishWebGPUProbe(answer);
+            }, new QPointer<BrowserEngine>(*engine));
+    }), new QPointer<BrowserEngine>(this), +[](gpointer data, GClosure *) { delete static_cast<QPointer<BrowserEngine> *>(data); }, GConnectFlags(0));
+    webkit_web_view_load_html(m_webGPUProbe, "<!doctype html>", "http://localhost/");
+}
+
+void BrowserEngine::finishWebGPUProbe(std::optional<bool> answer)
+{
+    if (!m_webGPUProbe)
+        return;
+    // Dropped from the event loop: this may run inside one of its callbacks.
+    // Its page process ends with it.
+    QMetaObject::invokeMethod(this, [view = std::exchange(m_webGPUProbe, nullptr)] {
+        g_signal_handlers_disconnect_matched(view, G_SIGNAL_MATCH_ID, g_signal_lookup("load-changed", WEBKIT_TYPE_WEB_VIEW), 0, nullptr, nullptr, nullptr);
+        g_object_unref(view);
+    }, Qt::QueuedConnection);
+    if (!answer)
+        return;
+    const QString path = webGPUProbeFile();
+    QDir().mkpath(QFileInfo(path).absolutePath());
+    QSaveFile file(path);
+    if (file.open(QIODevice::WriteOnly)) {
+        file.write((webGPUProbeKey() + (*answer ? QLatin1String(" yes\n") : QLatin1String(" no\n"))).toUtf8());
+        file.commit();
+    }
+    m_webGPUAvailable = *answer;
+    if (*answer)
+        Q_EMIT webGPUAvailableChanged();
+}
+
+bool BrowserEngine::webGPU()
 {
     // Developer builds: OMAWEB_WEBGPU=1 or 0 for measurements.
     const QByteArray forced = OMAWEB_DEV_SWITCH("OMAWEB_WEBGPU");
@@ -320,17 +441,16 @@ QString BrowserEngine::profileCacheDir() const
     return m_profileSlug.isEmpty() ? base : base + QLatin1String("/apps/") + m_profileSlug;
 }
 
-// Site storage limits: fixed shares of the data directory's volume, a
-// quarter per site (WebKit's default is 1 GiB, which a WebGL game's cached
-// assets outgrow) and half in all, above which WebKit evicts. They never
-// depend on free space, so a fuller disk never evicts stored data; see
-// storagequota.h. Disk, not memory.
+// Site storage limits, sized at startup from the data directory's volume so
+// that site data never fills the disk: see storagequota.h for the rule and
+// its numbers. Disk, not memory.
 //
 // Stock WPE 2.54 creates the network session's data manager itself and
-// cannot pass it the ratios: there WebKit keeps its 1 GiB per site. A WPE
+// cannot pass it the ratios: there WebKit keeps its 1 GiB per site and
+// nothing here runs (not even the walk over the data directory). A WPE
 // whose WebKitNetworkSession has the two properties (Orchard's wpewebkit
 // carries that patch) gets them at construction.
-static WebKitNetworkSession *createNetworkSession(const QString &data, const QString &cache)
+static WebKitNetworkSession *createNetworkSession(const QString &data, const QString &cache, bool appProfile)
 {
     const QByteArray dataDir = QFile::encodeName(data);
     const QByteArray cacheDir = QFile::encodeName(cache);
@@ -340,8 +460,11 @@ static WebKitNetworkSession *createNetworkSession(const QString &data, const QSt
     g_type_class_unref(sessionClass);
     if (!takesRatios)
         return webkit_network_session_new(dataDir.constData(), cacheDir.constData());
+    // The browser's own data directory holds the web apps' ones (apps/),
+    // which count for their own sessions.
+    const StorageVolume volume = storageVolume(data, appProfile ? QStringList() : QStringList {QStringLiteral("apps")});
     // Developer builds: OMAWEB_ORIGIN_STORAGE_RATIO, OMAWEB_TOTAL_STORAGE_RATIO.
-    const StorageRatios ratios = storageRatios(OMAWEB_DEV_SWITCH("OMAWEB_ORIGIN_STORAGE_RATIO"), OMAWEB_DEV_SWITCH("OMAWEB_TOTAL_STORAGE_RATIO"));
+    const StorageRatios ratios = storageRatios(volume, OMAWEB_DEV_SWITCH("OMAWEB_ORIGIN_STORAGE_RATIO"), OMAWEB_DEV_SWITCH("OMAWEB_TOTAL_STORAGE_RATIO"));
     return WEBKIT_NETWORK_SESSION(g_object_new(WEBKIT_TYPE_NETWORK_SESSION,
         "data-directory", dataDir.constData(), "cache-directory", cacheDir.constData(),
         "origin-storage-ratio", ratios.origin, "total-storage-ratio", ratios.total, nullptr));
@@ -390,7 +513,7 @@ void BrowserEngine::prepare()
         webkit_memory_pressure_settings_free(webMem);
     } else
         m_context = webkit_web_context_new();
-    m_session = createNetworkSession(data, cache);
+    m_session = createNetworkSession(data, cache, !m_profileSlug.isEmpty());
     // Sites stay logged in across launches, like every other browser.
     if (OMAWEB_DEV_SWITCH("OMAWEB_EPHEMERAL_COOKIES") != "1") {
         webkit_cookie_manager_set_persistent_storage(webkit_network_session_get_cookie_manager(m_session),

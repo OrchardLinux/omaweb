@@ -8,12 +8,15 @@
 #              (or the error page, where the runner has no network)
 #   full-xr.png, full-ipod.png  the full bar at rest on an iPhone XR- and an
 #              iPod touch-sized screen (every button whole, nothing past them)
+#   onetime.png a one-time sign-in callback reached through a redirect into
+#              a site with another desktop/mobile choice: asked for once
 #   collapse-HOST-STEP.png  the phone bar held at 0, 35, 70 and 100 % of its
 #              collapse into the strip, for a host with subdomains and a
 #              path, one without, a long one, an IP address and a page with
 #              Back shown (the page
 #              need not load: the bar shows the address either way)
-# Fails when Omaweb does not start, a QML file reports an error, or a
+# Fails when Omaweb does not start, a QML file reports an error, the
+# one-time callback is asked for more than once, or a
 # picture is missing.
 #
 #   /src   this repository        /out   the built package, receives the pictures
@@ -87,4 +90,26 @@ awk '{ key = $1 " " $2; if ($4 == "none") { print "no domain x for " $0; bad = 1
        else dir[key] = 0
        last[key] = $4 }
      END { exit bad }' /out/address-x.txt
+# A one-time link behind a redirect into a site with another desktop/mobile
+# choice (tests/smoke/onetime-server.py): the callback must be asked for
+# exactly once, and the page's later requests carry the site's user agent.
+pacman -S --noconfirm --needed python >/dev/null
+cp /src/tests/smoke/onetime-server.py /tmp/onetime-server.py
+: > /tmp/onetime.log
+chmod 644 /tmp/onetime-server.py /tmp/onetime.log
+python3 /tmp/onetime-server.py 8765 /tmp/onetime.log &
+server=$!
+# Up before the browser asks.
+for _ in $(seq 50); do [ -n "$(python3 -c 'import socket; s = socket.socket(); print(s.connect_ex(("127.0.0.1", 8765)) == 0 or "")')" ] && break; sleep 0.1; done
+install -d -o tablet -m 700 /home/tablet/.config /home/tablet/.config/omaweb
+echo "localhost on" > /home/tablet/.config/omaweb/desktop-pages-sites
+chown tablet /home/tablet/.config/omaweb/desktop-pages-sites
+DELAY=8 run onetime.png phone "http://127.0.0.1:8765/start"
+kill "$server"
+rm /home/tablet/.config/omaweb/desktop-pages-sites
+cat /tmp/onetime.log
+callbacks=$(grep -c '^/callback' /tmp/onetime.log || true)
+[ "$callbacks" = 1 ] || { echo "the one-time callback was asked for $callbacks times, not once" >&2; exit 1; }
+grep -qP '^/after\.js\t.*X11; Linux' /tmp/onetime.log \
+  || { echo "the callback page's script did not go out with the site's desktop user agent" >&2; exit 1; }
 ls -l /out/*.png

@@ -12,7 +12,7 @@ namespace omaweb {
 
 // The browser's default for desktop pages ("desktop-pages": "on" or "off",
 // written by hand; the page menu chooses per site, see DesktopPagesPrefs).
-// Unset (no file): the device decides, see BrowserEngine::desktopPagesByDefault.
+// Unset (no file): mobile pages, see BrowserEngine::desktopPagesDefault.
 std::optional<bool> desktopPagesSetting(const QString &directory = configDir());
 
 // WebGPU (experimental, off by default): an empty "webgpu" file turns it on.
