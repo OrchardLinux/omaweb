@@ -96,9 +96,9 @@ static qint64 physicalMemory()
     return pages > 0 && pageSize > 0 ? qint64(pages) * pageSize : 0;
 }
 
-QStringList BrowserEngine::missingMediaPackages()
+QStringList BrowserEngine::missingMediaPackages(bool recheck)
 {
-    static const QStringList missing = [] {
+    const auto look = [] {
         const std::pair<const char *, const char *> packages[] = {
             {"gst-plugins-base", "libgstopus.so"},
             {"gst-plugins-good", "libgstisomp4.so"},
@@ -111,14 +111,17 @@ QStringList BrowserEngine::missingMediaPackages()
                 list.append(QLatin1String(package));
         }
         return list;
-    }();
+    };
+    static QStringList missing = look();
+    if (recheck)
+        missing = look();
     return missing;
 }
 
 // Phone pages by default on every device, tablets included: they are
 // lighter in memory and on the GPU, which every Orchard device is short of
 // (on a 2 GB iPad 5 a heavy game ran at 27 fps with its mobile page and 17
-// with its desktop page, with about 200 MB more swap). The page menu's
+// with its desktop page, with about 200 MB more swap). The page options menu's
 // per-site choice, or a hand-written "desktop-pages" file, gives desktop
 // pages where someone wants them.
 bool BrowserEngine::desktopPagesDefault() const

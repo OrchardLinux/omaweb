@@ -35,7 +35,8 @@ class Theme : public QObject
     THEME_COLOR(muted)       // JavaScript off
     THEME_COLOR(accent)      // primary buttons, focus, progress
     THEME_COLOR(accentFg)    // labels on accent
-    THEME_COLOR(red)         // certificate error, failed download
+    THEME_COLOR(red)         // certificate error, failed download, Clear
+    THEME_COLOR(redFg)       // labels on red
     THEME_COLOR(line)        // hairlines, outlined buttons
     THEME_COLOR(cardBorder)  // dialog outline
     THEME_COLOR(pressed)     // a pressed row or button
@@ -58,7 +59,7 @@ private:
     QFileSystemWatcher m_watcher;
     QTimer m_debounce;
     QColor m_bg, m_surface, m_field, m_card, m_menu, m_inset, m_backdrop, m_fg, m_bright, m_sec, m_muted;
-    QColor m_accent, m_accentFg, m_red, m_line, m_cardBorder, m_pressed;
+    QColor m_accent, m_accentFg, m_red, m_redFg, m_line, m_cardBorder, m_pressed;
     // The shell's font (Omarchy's default, as every Omarchy A app sets it).
     QString m_font = QStringLiteral("JetBrainsMono Nerd Font");
 };

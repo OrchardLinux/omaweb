@@ -1,5 +1,5 @@
-// A 46 pt touch button: primary (accent fill, at most one per pop-up) or
-// secondary (outlined).
+// A 46 pt touch button: primary (accent fill, at most one per pop-up; red
+// where it destroys something, Clear) or secondary (outlined).
 import QtQuick
 import Omaweb
 
@@ -8,11 +8,12 @@ Rectangle {
 
     property alias text: label.text
     property bool primary: false
+    property bool destructive: false
     signal clicked()
 
     implicitHeight: 46
     implicitWidth: label.implicitWidth + 32
-    color: primary ? Theme.accent : (area.pressed ? Theme.pressed : "transparent")
+    color: primary ? (destructive ? Theme.red : Theme.accent) : (area.pressed ? Theme.pressed : "transparent")
     border.width: primary ? 0 : 1
     border.color: Theme.line
     opacity: primary && area.pressed ? 0.85 : 1
@@ -25,7 +26,7 @@ Rectangle {
         anchors.centerIn: parent
         font.pixelSize: 12
         font.bold: button.primary
-        color: button.primary ? Theme.accentFg : Theme.fg
+        color: button.primary ? (button.destructive ? Theme.redFg : Theme.accentFg) : Theme.fg
     }
     MouseArea {
         id: area

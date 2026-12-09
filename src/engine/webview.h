@@ -46,13 +46,18 @@ class WebView : public QQuickItem, public ViewSink
     Q_PROPERTY(bool canGoForward READ canGoForward NOTIFY historyChanged)
     // JavaScript on the current site (remembered per host).
     Q_PROPERTY(bool javascriptEnabled READ javascriptEnabled NOTIFY javascriptChanged)
-    // Desktop pages on the current site (the page menu, remembered per
+    // Desktop pages on the current site (the page options menu, remembered per
     // host): the site gets the desktop user agent.
     Q_PROPERTY(bool desktopPages READ desktopPages NOTIFY desktopPagesChanged)
-    // WebGPU (the page menu, experimental): shown only where WebKit gives
-    // pages a GPU adapter (BrowserEngine::probeWebGPU).
+    // WebGPU (experimental): only where WebKit gives pages a GPU adapter
+    // (BrowserEngine::probeWebGPU). The page options menu has no row for it;
+    // an empty "webgpu" file in the configuration directory turns it on.
     Q_PROPERTY(bool webGPUAvailable READ webGPUAvailable NOTIFY webGPUAvailableChanged)
     Q_PROPERTY(bool webGPU READ webGPU NOTIFY webGPUChanged)
+    // The strip for missing video codecs: "" (none), "missing" (Install),
+    // "installing" (Omarchy A's package install and its password window
+    // are running), "installed" (Reload).
+    Q_PROPERTY(QString codecState READ codecState NOTIFY codecStateChanged)
     // Whether the content filter is attached to the current page.
     Q_PROPERTY(bool filterActive READ filterActive NOTIFY filterActiveChanged)
     // How frames reach the screen: "gpu-dmabuf", "software-shm",
@@ -117,6 +122,7 @@ public:
     bool desktopPages() const;
     bool webGPUAvailable() const;
     bool webGPU() const;
+    QString codecState() const { return m_codecState; }
     bool filterActive() const { return m_filterAttached; }
     bool aboveChrome() const { return m_aboveChrome; }
     void setAboveChrome(bool);
@@ -155,6 +161,15 @@ public:
     // Saves the choice for the current site and reloads this page with it.
     Q_INVOKABLE void setDesktopPages(bool desktop);
     Q_INVOKABLE bool setWebGPU(bool enabled);
+    // The page options menu: removes cookies (logins), storage and cache of
+    // the current site, or of every site, then reloads the page.
+    Q_INVOKABLE void clearSiteData(bool allSites);
+    // The codecs strip: installs the missing video packages through Omarchy
+    // A's package install, which asks for the password in its own window.
+    Q_INVOKABLE void installCodecs();
+    // Codecs installed: a new page process (which finds the new GStreamer
+    // plugins) loads this page again; the strip goes.
+    Q_INVOKABLE void reloadWithCodecs();
     // Stop the page process (resident mode, memory pressure).
     Q_INVOKABLE void trimWebProcess();
     // Bring a trimmed page back (reloads the last address).
@@ -230,9 +245,7 @@ Q_SIGNALS:
     // kind: "location", "notifications", "camera", "microphone" or
     // "camera-microphone".
     void permissionRequested(const QString &kind, const QString &host);
-    // A media element failed while optional video packages are missing
-    // (their names); once per launch.
-    void mediaPluginsMissing(const QStringList &packages);
+    void codecStateChanged();
     void permissionClosed();
     void linkMenuRequested(const QString &uri);
     // A one-finger drag (or the wheel) went 16 pt further one way: +1 the
@@ -333,6 +346,8 @@ private:
     QString m_filterHost;
     bool m_reloadWhenShown = false;
     WebKitUserScript *m_mediaWatch = nullptr;
+    void setCodecState(const QString &state);
+    QString m_codecState;
     std::unique_ptr<WaylandSubsurface> m_subsurface;
     bool m_subsurfaceActive = false;
     bool m_aboveChrome = false;

@@ -133,6 +133,7 @@ void Theme::reload()
     m_backdrop = colors.contains(QStringLiteral("backdrop")) ? colors.value(QStringLiteral("backdrop")) : withAlpha(deep, 0.92);
     m_sec = mix(m_bg, m_fg, 0.68);
     m_accentFg = luminance(m_accent) > 0.179 ? black : white;
+    m_redFg = luminance(m_red) > 0.179 ? black : white;
     m_line = withAlpha(m_fg, 0.12);
     m_cardBorder = withAlpha(m_fg, 0.20);
     m_pressed = withAlpha(m_fg, 0.10);
