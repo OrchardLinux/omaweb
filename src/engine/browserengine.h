@@ -62,21 +62,22 @@ public:
     static QString dataDir();
 
     // The optional video packages (the recipe's optdepends) that are not
-    // installed, each found by one of its GStreamer plugins; read once.
-    static QStringList missingMediaPackages();
+    // installed, each found by one of its GStreamer plugins; read once, and
+    // again with recheck (after the codecs strip installed them).
+    static QStringList missingMediaPackages(bool recheck = false);
 
     // Graphics defaults for small devices, set in the environment before Qt
     // and WebKit read it.
     static void configureGraphicsEnvironment(bool software);
 
-    // Desktop or mobile pages: the site's choice in the page menu, else the
+    // Desktop or mobile pages: the site's choice in the page options menu, else the
     // browser's default: the "desktop-pages" setting if there is one, else
     // mobile pages on every device. The user agent follows.
     bool desktopPagesDefault() const;
     bool desktopPages(const QString &host) const;
     QByteArray userAgentFor(const QString &host) const;
 
-    // WebGPU: off unless the user turns it on in the page menu. Available
+    // WebGPU: off unless the user turns it on in the page options menu. Available
     // when this WebKit really gives pages a GPU adapter (probeWebGPU).
     bool webGPUAvailable();
     // Finds out once, in a hidden page, whether WebGPU works with the

@@ -1,5 +1,6 @@
 // A dialog's buttons: the secondary one (left, outlined) and the primary
-// one (right, accent). Without cancelText only the primary one, full width.
+// one (right, accent; red when destructive). Without cancelText only the
+// primary one, full width.
 import QtQuick
 import Omaweb
 
@@ -8,6 +9,7 @@ Row {
 
     property string cancelText
     property string okText
+    property bool destructive: false
     signal cancel()
     signal ok()
 
@@ -22,6 +24,7 @@ Row {
     DialogButton {
         width: pair.cancelText !== "" ? (pair.width - pair.spacing) / 2 : pair.width
         primary: true
+        destructive: pair.destructive
         text: pair.okText
         onClicked: pair.ok()
     }

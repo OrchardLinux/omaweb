@@ -8,6 +8,11 @@
 #              (or the error page, where the runner has no network)
 #   full-xr.png, full-ipod.png  the full bar at rest on an iPhone XR- and an
 #              iPod touch-sized screen (every button whole, nothing past them)
+#   STATE-xr.png, STATE-ipod.png, STATE-tablet.png  the designed states
+#              (OMAWEB_TEST_SHOW) on the three screens: page-options (the
+#              page options menu), clear-all (its question), fullscreen and
+#              fullscreen-dimmed (the exit button), codecs and
+#              codecs-installed (the video codecs strip)
 #   onetime.png a one-time sign-in callback reached through a redirect into
 #              a site with another desktop/mobile choice: asked for once
 #   collapse-HOST-STEP.png  the phone bar held at 0, 35, 70 and 100 % of its
@@ -90,6 +95,11 @@ awk '{ key = $1 " " $2; if ($4 == "none") { print "no domain x for " $0; bad = 1
        else dir[key] = 0
        last[key] = $4 }
      END { exit bad }' /out/address-x.txt
+for state in page-options clear-all fullscreen fullscreen-dimmed codecs codecs-installed; do
+  for screen in xr ipod tablet; do
+    EXTRA_ENV="OMAWEB_TEST_SHOW=$state" DELAY=6 run "$state-$screen.png" "$screen" https://example.com/
+  done
+done
 # A one-time link behind a redirect into a site with another desktop/mobile
 # choice (tests/smoke/onetime-server.py): the callback must be asked for
 # exactly once, and the page's later requests carry the site's user agent.

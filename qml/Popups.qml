@@ -3,11 +3,17 @@
 // (Theme.backdrop) with the menu or dialog centred on it.
 //
 // Menus (App Menu style, 38 pt rows): <select> lists, the long-press menus
-// for links and images, and the page menu (a long press on Reload). A tap picks and closes; a tap beside the menu
-// closes it. Dialogs (banner-card style, 46 pt buttons, at most one accent
-// button): alert, confirm, prompt, leave this page, HTTP sign-in, the file
-// picker, permission requests and the missing video codecs notice. They
-// close only through their buttons.
+// for links and images, and the page options menu (the bar's page options
+// button, expose.pen "Omaweb page options"). A tap picks and closes; a tap
+// beside the menu closes it. Dialogs (banner-card style, 46 pt buttons, at
+// most one accent button): alert, confirm, prompt, leave this page, HTTP
+// sign-in, the file picker, permission requests and clearing every site's
+// data. They close only through their buttons.
+//
+// The backdrop and each card fade in and out (130 ms, as the bar's buttons
+// do); a menu that leads to a dialog fades into it over the backdrop. A
+// card keeps what it showed while it fades out (menuKind, dialogKind), and
+// closed() comes once the backdrop is gone.
 import QtQuick
 import QtCore
 import Qt.labs.folderlistmodel
@@ -19,10 +25,27 @@ Item {
     required property WebView page
 
     // "", "select", "link", "image", "page", "script", "auth", "files",
-    // "permission", "codecs"
+    // "permission", "clear-all"
     property string kind: ""
     readonly property bool menu: kind === "select" || kind === "link" || kind === "image" || kind === "page"
     readonly property bool open: kind !== ""
+    // The last menu and the last dialog shown: what each card draws, also
+    // while it fades out.
+    property string menuKind: ""
+    property string dialogKind: ""
+    // What is on screen: the open pop-up, or the one fading out.
+    property string lastKind: ""
+    readonly property bool menuShown: lastKind === menuKind && menuKind !== ""
+    // From kind itself: menu and open may not have followed it yet here.
+    onKindChanged: {
+        if (kind === "")
+            return
+        if (kind === "select" || kind === "link" || kind === "image" || kind === "page")
+            menuKind = kind
+        else
+            dialogKind = kind
+        lastKind = kind
+    }
 
     // select
     property var options: []
@@ -45,11 +68,11 @@ Item {
     // permission
     property string permissionKind
     property string permissionHost
-    // codecs: the optional video packages that are missing
-    property var codecPackages: []
-    readonly property string codecCommand: "sudo pacman -S " + codecPackages.join(" ")
 
-    visible: open
+    opacity: open ? 1 : 0
+    Behavior on opacity { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
+    visible: opacity > 0
+    onOpacityChanged: if (opacity === 0 && !open) closed()
 
     readonly property string home: StandardPaths.writableLocation(StandardPaths.HomeLocation).toString()
 
@@ -64,12 +87,12 @@ Item {
         return ""
     }
 
+    // The backdrop has faded out (close()).
     signal closed()
 
     function close() {
         kind = ""
         popups.page.forceActiveFocus()
-        closed()
     }
 
     // Beside a menu: close it. Beside a dialog: nothing; it needs an answer.
@@ -122,9 +145,8 @@ Item {
     function showPageMenu() {
         popups.kind = "page"
     }
-    function showMediaPlugins(packages) {
-        popups.codecPackages = packages
-        popups.kind = "codecs"
+    function showClearAll() {
+        popups.kind = "clear-all"
     }
     function showPermission(kind, host) {
         popups.permissionKind = kind
@@ -161,7 +183,7 @@ Item {
             popups.page.cancelFileChooser()
         else if (popups.kind === "permission")
             popups.page.answerPermission(false)
-        else if (popups.kind === "codecs")
+        else if (popups.kind === "clear-all")
             popups.close()
     }
 
@@ -169,7 +191,7 @@ Item {
     readonly property var folderModel: folderInstantiator.object
     Instantiator {
         id: folderInstantiator
-        active: popups.kind === "files"
+        active: popups.dialogKind === "files"
         delegate: FolderListModel {
             folder: popups.folder !== "" ? popups.folder : popups.home
             showDirsFirst: true
@@ -182,7 +204,14 @@ Item {
 
     Rectangle {
         id: menuCard
-        visible: popups.menu
+        // From one card to the other over the backdrop; opening and closing
+        // fade the whole pop-up instead.
+        opacity: popups.menuShown ? 1 : 0
+        Behavior on opacity {
+            enabled: popups.opacity === 1
+            NumberAnimation { duration: 130; easing.type: Easing.OutCubic }
+        }
+        visible: opacity > 0
         width: 240
         height: Math.min(menuColumn.implicitHeight + 12, popups.height - 32)
         anchors.centerIn: parent
@@ -198,9 +227,10 @@ Item {
             width: parent.width - 12
             height: parent.height - 12
 
-            // Long-press header: the address, then a hairline.
+            // Header: the address (long press) or the site (page options),
+            // then a hairline.
             Item {
-                visible: popups.kind === "link" || popups.kind === "image"
+                visible: popups.menuKind === "link" || popups.menuKind === "image" || popups.menuKind === "page"
                 width: parent.width
                 height: 31
                 T {
@@ -210,11 +240,11 @@ Item {
                     font.pixelSize: 11
                     color: Theme.sec
                     elide: Text.ElideMiddle
-                    text: popups.menuUri
+                    text: popups.menuKind === "page" ? popups.page.siteHost : popups.menuUri
                 }
             }
             Rectangle {
-                visible: popups.kind === "link" || popups.kind === "image"
+                visible: popups.menuKind === "link" || popups.menuKind === "image" || popups.menuKind === "page"
                 width: parent.width
                 height: 1
                 color: Theme.line
@@ -222,12 +252,12 @@ Item {
 
             ListView {
                 id: optionList
-                visible: popups.kind === "select"
+                visible: popups.menuKind === "select"
                 width: parent.width
                 height: Math.min(contentHeight, menuCard.height - 12 - (doneRow.visible ? doneRow.height : 0))
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
-                model: popups.kind === "select" ? popups.options : []
+                model: popups.menuKind === "select" ? popups.options : []
                 onModelChanged: {
                     // The chosen option sits in the middle of a long list.
                     for (let i = 0; i < popups.options.length; ++i) {
@@ -259,7 +289,7 @@ Item {
             // A list that allows several choices ends in Done.
             Item {
                 id: doneRow
-                visible: popups.kind === "select" && popups.multiple
+                visible: popups.menuKind === "select" && popups.multiple
                 width: parent.width
                 height: 56
                 DialogButton {
@@ -273,7 +303,7 @@ Item {
             }
 
             MenuRow {
-                visible: popups.kind === "link"
+                visible: popups.menuKind === "link"
                 width: parent.width
                 icon: "external-link"
                 text: qsTr("Open")
@@ -286,14 +316,14 @@ Item {
                 }
             }
             MenuRow {
-                visible: popups.kind === "link"
+                visible: popups.menuKind === "link"
                 width: parent.width
                 icon: "link"
                 text: qsTr("Copy link")
                 onClicked: { popups.page.copyText(popups.menuLink); popups.close() }
             }
             MenuRow {
-                visible: popups.kind === "image"
+                visible: popups.menuKind === "image"
                 width: parent.width
                 icon: "image"
                 text: qsTr("Open image")
@@ -305,40 +335,81 @@ Item {
                 }
             }
             MenuRow {
-                visible: popups.kind === "image"
+                visible: popups.menuKind === "image"
                 width: parent.width
                 icon: "copy"
                 text: qsTr("Copy image")
                 onClicked: { popups.page.copyImage(popups.menuUri); popups.close() }
             }
             MenuRow {
-                visible: popups.kind === "image"
+                visible: popups.menuKind === "image"
                 width: parent.width
                 icon: "download"
                 text: qsTr("Save image")
                 onClicked: { popups.page.saveUri(popups.menuUri); popups.close() }
             }
-            // page: desktop pages for this site (remembered per host)
+            // page options: the site's version (phone by default), its
+            // JavaScript (both remembered per site) and its data
             MenuRow {
-                visible: popups.kind === "page" && popups.page.siteHost !== ""
+                visible: popups.menuKind === "page"
                 width: parent.width
-                icon: "globe"
-                text: qsTr("Desktop pages")
-                detail: qsTr("on %1").arg(popups.page.siteHost)
-                checked: popups.page.desktopPages
-                onClicked: { popups.page.setDesktopPages(!checked); popups.close() }
+                icon: "smartphone"
+                text: qsTr("Phone version")
+                checked: !popups.page.desktopPages
+                onClicked: {
+                    if (!checked)
+                        popups.page.setDesktopPages(false)
+                    popups.close()
+                }
             }
-            // page: choices for every window
             MenuRow {
-                visible: popups.kind === "page" && popups.page.webGPUAvailable
+                visible: popups.menuKind === "page"
+                width: parent.width
+                icon: "monitor"
+                text: qsTr("Desktop version")
+                checked: popups.page.desktopPages
+                onClicked: {
+                    if (!checked)
+                        popups.page.setDesktopPages(true)
+                    popups.close()
+                }
+            }
+            Rectangle {
+                visible: popups.menuKind === "page"
+                width: parent.width
+                height: 1
+                color: Theme.line
+            }
+            MenuRow {
+                visible: popups.menuKind === "page"
                 width: parent.width
                 icon: "code"
-                text: qsTr("WebGPU (experimental)")
-                checked: popups.page.webGPU
-                onClicked: { popups.page.setWebGPU(!checked); popups.close() }
+                text: qsTr("JavaScript")
+                checked: popups.page.javascriptEnabled
+                onClicked: { popups.page.toggleJavaScript(); popups.close() }
+            }
+            Rectangle {
+                visible: popups.menuKind === "page"
+                width: parent.width
+                height: 1
+                color: Theme.line
             }
             MenuRow {
-                visible: popups.kind === "image" && popups.menuLink !== ""
+                visible: popups.menuKind === "page"
+                width: parent.width
+                icon: "trash-2"
+                text: qsTr("Clear data for this site")
+                onClicked: { popups.page.clearSiteData(false); popups.close() }
+            }
+            MenuRow {
+                visible: popups.menuKind === "page"
+                width: parent.width
+                icon: "trash-2"
+                text: qsTr("Clear data for all sites")
+                onClicked: popups.showClearAll()
+            }
+            MenuRow {
+                visible: popups.menuKind === "image" && popups.menuLink !== ""
                 width: parent.width
                 icon: "link"
                 text: qsTr("Copy link")
@@ -351,7 +422,12 @@ Item {
 
     Rectangle {
         id: dialog
-        visible: popups.open && !popups.menu
+        opacity: popups.lastKind === popups.dialogKind && popups.dialogKind !== "" ? 1 : 0
+        Behavior on opacity {
+            enabled: popups.opacity === 1
+            NumberAnimation { duration: 130; easing.type: Easing.OutCubic }
+        }
+        visible: opacity > 0
         width: Math.min(popups.width - 32, 380)
         height: dialogColumn.implicitHeight + 28
         anchors.centerIn: parent
@@ -365,18 +441,18 @@ Item {
             x: 14
             y: 14
             width: parent.width - 28
-            spacing: popups.kind === "files" ? 6 : 14
+            spacing: popups.dialogKind === "files" ? 6 : 14
 
             // alert / confirm / prompt / leave
             T {
-                visible: popups.kind === "script" && popups.scriptHost !== ""
+                visible: popups.dialogKind === "script" && popups.scriptHost !== ""
                 width: parent.width
                 font.pixelSize: 11
                 color: Theme.sec
                 text: popups.scriptHost
             }
             T {
-                visible: popups.kind === "script"
+                visible: popups.dialogKind === "script"
                 width: parent.width
                 wrapMode: Text.Wrap
                 elide: Text.ElideNone
@@ -385,12 +461,12 @@ Item {
             }
             DialogField {
                 id: promptField
-                visible: popups.kind === "script" && popups.scriptKind === "prompt"
+                visible: popups.dialogKind === "script" && popups.scriptKind === "prompt"
                 width: parent.width
                 onAccepted: popups.page.answerScriptDialog(true, promptField.text)
             }
             ButtonPair {
-                visible: popups.kind === "script"
+                visible: popups.dialogKind === "script"
                 width: parent.width
                 cancelText: popups.scriptKind === "alert" ? "" : popups.scriptKind === "leave" ? qsTr("Stay") : qsTr("Cancel")
                 okText: popups.scriptKind === "leave" ? qsTr("Leave") : qsTr("OK")
@@ -400,7 +476,7 @@ Item {
 
             // HTTP sign-in
             Column {
-                visible: popups.kind === "auth"
+                visible: popups.dialogKind === "auth"
                 width: parent.width
                 spacing: 3
                 T {
@@ -417,7 +493,7 @@ Item {
                 }
             }
             Column {
-                visible: popups.kind === "auth"
+                visible: popups.dialogKind === "auth"
                 width: parent.width
                 spacing: 8
                 DialogField {
@@ -435,7 +511,7 @@ Item {
                 }
             }
             ButtonPair {
-                visible: popups.kind === "auth"
+                visible: popups.dialogKind === "auth"
                 width: parent.width
                 cancelText: qsTr("Cancel")
                 okText: qsTr("Sign in")
@@ -445,7 +521,7 @@ Item {
 
             // permission
             Row {
-                visible: popups.kind === "permission"
+                visible: popups.dialogKind === "permission"
                 width: parent.width
                 spacing: 12
                 Icon {
@@ -461,7 +537,7 @@ Item {
                 }
             }
             ButtonPair {
-                visible: popups.kind === "permission"
+                visible: popups.dialogKind === "permission"
                 width: parent.width
                 cancelText: qsTr("Don't allow")
                 okText: qsTr("Allow")
@@ -469,42 +545,29 @@ Item {
                 onOk: popups.page.answerPermission(true)
             }
 
-            // codecs: the video needs GStreamer plugins that are not installed
-            Row {
-                visible: popups.kind === "codecs"
-                width: parent.width
-                spacing: 12
-                Icon {
-                    size: 20
-                    name: "download"
-                }
-                T {
-                    width: parent.width - 32
-                    wrapMode: Text.Wrap
-                    elide: Text.ElideNone
-                    text: qsTr("Videos need codecs that are not installed. Install them with:")
-                }
-            }
+            // clear-all: every site's cookies (logins), storage and cache
             T {
-                visible: popups.kind === "codecs"
+                visible: popups.dialogKind === "clear-all"
                 width: parent.width
-                wrapMode: Text.WrapAnywhere
+                wrapMode: Text.Wrap
                 elide: Text.ElideNone
-                font.pixelSize: 12
-                text: popups.codecCommand
+                lineHeightMode: Text.FixedHeight
+                lineHeight: 19.6
+                text: qsTr("Clear logins and site data for all sites?")
             }
             ButtonPair {
-                visible: popups.kind === "codecs"
+                visible: popups.dialogKind === "clear-all"
                 width: parent.width
-                cancelText: qsTr("Copy command")
-                okText: qsTr("OK")
-                onCancel: { popups.page.copyText(popups.codecCommand); popups.close() }
-                onOk: popups.close()
+                cancelText: qsTr("Cancel")
+                okText: qsTr("Clear")
+                destructive: true
+                onCancel: popups.close()
+                onOk: { popups.page.clearSiteData(true); popups.close() }
             }
 
             // file picker: recent files, then Files to browse folders
             Item {
-                visible: popups.kind === "files"
+                visible: popups.dialogKind === "files"
                 width: parent.width
                 height: 19
                 T {
@@ -517,7 +580,7 @@ Item {
                 }
             }
             Repeater {
-                model: popups.kind === "files" && popups.folder === "" ? popups.recent : []
+                model: popups.dialogKind === "files" && popups.folder === "" ? popups.recent : []
                 delegate: FileRow {
                     required property var modelData
                     width: dialogColumn.width
@@ -528,13 +591,13 @@ Item {
                 }
             }
             Rectangle {
-                visible: popups.kind === "files" && popups.folder === "" && popups.recent.length > 0
+                visible: popups.dialogKind === "files" && popups.folder === "" && popups.recent.length > 0
                 width: parent.width
                 height: 1
                 color: Theme.line
             }
             FileRow {
-                visible: popups.kind === "files" && popups.folder === ""
+                visible: popups.dialogKind === "files" && popups.folder === ""
                 width: parent.width
                 name: qsTr("Files")
                 iconName: "folio"
@@ -544,13 +607,13 @@ Item {
             // One folder per page: up, its folders, the files the page takes.
             ListView {
                 id: folderList
-                visible: popups.kind === "files" && popups.folder !== ""
+                visible: popups.dialogKind === "files" && popups.folder !== ""
                 width: parent.width
                 height: Math.min(contentHeight, popups.height - 32 - 28 - 19 - 6 - 46 - 6 - 6 - 12)
                 clip: true
                 boundsBehavior: Flickable.StopAtBounds
                 // Only while browsing: a hidden picker lists no folder.
-                model: popups.kind === "files" && popups.folder !== "" ? popups.folderModel : null
+                model: popups.dialogKind === "files" && popups.folder !== "" ? popups.folderModel : null
                 header: FileRow {
                     width: folderList.width
                     visible: !!popups.folderModel && popups.folderModel.folder.toString() !== "file:///"
@@ -581,16 +644,22 @@ Item {
                 }
             }
             Item {
-                visible: popups.kind === "files"
+                visible: popups.dialogKind === "files"
                 width: 1
                 height: 6
             }
             DialogButton {
-                visible: popups.kind === "files"
+                visible: popups.dialogKind === "files"
                 width: parent.width
                 text: qsTr("Cancel")
                 onClicked: popups.page.cancelFileChooser()
             }
         }
+    }
+
+    // Fading out, it takes no more taps (and its rows keep their look).
+    MouseArea {
+        anchors.fill: parent
+        visible: !popups.open
     }
 }

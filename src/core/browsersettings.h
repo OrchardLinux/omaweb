@@ -1,4 +1,4 @@
-// Browser-wide choices the user makes in the page menu, kept as small
+// Browser-wide choices the user makes in the page options menu, kept as small
 // files in the configuration directory like the resident marker.
 #pragma once
 
@@ -11,7 +11,7 @@
 namespace omaweb {
 
 // The browser's default for desktop pages ("desktop-pages": "on" or "off",
-// written by hand; the page menu chooses per site, see DesktopPagesPrefs).
+// written by hand; the page options menu chooses per site, see DesktopPagesPrefs).
 // Unset (no file): mobile pages, see BrowserEngine::desktopPagesDefault.
 std::optional<bool> desktopPagesSetting(const QString &directory = configDir());
 

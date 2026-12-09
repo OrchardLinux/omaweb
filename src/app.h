@@ -34,6 +34,10 @@ class App : public QObject
     // holds the phone bar at that point of its collapse; -1 (unset) leaves
     // it to scrolling.
     Q_PROPERTY(double testCollapse READ testCollapse CONSTANT)
+    // Tests (CI's pictures, a developer build): OMAWEB_TEST_SHOW opens one
+    // of the designed states over the page: "page-options", "clear-all",
+    // "fullscreen", "fullscreen-dimmed", "codecs", "codecs-installed".
+    Q_PROPERTY(QString testShow READ testShow CONSTANT)
 
 public:
     App(QQmlEngine *engine, BrowserEngine *browser, bool controlEnabled, QObject *parent = nullptr);
@@ -61,6 +65,8 @@ public:
         const double value = OMAWEB_DEV_SWITCH("OMAWEB_TEST_COLLAPSE").toDouble(&ok);
         return ok ? qBound(0.0, value, 1.0) : -1.0;
     }
+
+    static QString testShow() { return QString::fromUtf8(OMAWEB_DEV_SWITCH("OMAWEB_TEST_SHOW")); }
 
     // Handles a command line, our own or a forwarded one, with the XDG
     // activation token of the launch it came from (empty: none).

@@ -27,6 +27,7 @@
 #include <QScreen>
 #include <QOpenGLFunctions>
 #include <QPainter>
+#include <QProcess>
 #include <QQuickWindow>
 #include <memory>
 #include <QSGRenderNode>
@@ -585,6 +586,145 @@ static void applyWebGPU(WebKitSettings *settings, bool enabled)
     webkit_feature_list_unref(features);
 }
 
+namespace {
+QString registrableDomain(const QString &host);
+}
+
+void WebView::setCodecState(const QString &state)
+{
+    if (state == m_codecState)
+        return;
+    m_codecState = state;
+    Q_EMIT codecStateChanged();
+}
+
+// Omarchy's own way for an app to install packages: omarchy-pkg-add-curated,
+// which, without a terminal, has polkit ask for the password (Omarchy A's
+// password window) and pacman install them. Where Omarchy's pin does not
+// ship it yet, the same command it runs: pkexec pacman, never sudo.
+void WebView::installCodecs()
+{
+    const QStringList packages = BrowserEngine::missingMediaPackages(true);
+    if (m_codecState != QLatin1String("missing"))
+        return;
+    if (packages.isEmpty()) {
+        setCodecState(QStringLiteral("installed"));
+        return;
+    }
+    auto *process = new QProcess(this);
+    process->setStandardInputFile(QProcess::nullDevice());
+    process->setProcessChannelMode(QProcess::ForwardedChannels);
+    const QString curated = QStandardPaths::findExecutable(QStringLiteral("omarchy-pkg-add-curated"));
+    if (!curated.isEmpty()) {
+        process->setProgram(curated);
+        process->setArguments(packages);
+    } else {
+        process->setProgram(QStringLiteral("pkexec"));
+        process->setArguments(QStringList{QStringLiteral("/usr/bin/pacman"), QStringLiteral("-S"), QStringLiteral("--noconfirm"),
+                                  QStringLiteral("--needed"), QStringLiteral("--")} + packages);
+    }
+    connect(process, &QProcess::finished, this, [this, process](int code, QProcess::ExitStatus status) {
+        process->deleteLater();
+        // A dismissed password window (pkexec's 126) or a failed install:
+        // Install again.
+        const bool done = status == QProcess::NormalExit && code == 0 && BrowserEngine::missingMediaPackages(true).isEmpty();
+        if (!done)
+            qWarning("omaweb: installing the video codecs ended with %d", code);
+        setCodecState(done ? QStringLiteral("installed") : QStringLiteral("missing"));
+    });
+    connect(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError error) {
+        if (error != QProcess::FailedToStart)
+            return;
+        qWarning("omaweb: cannot start %s", qPrintable(process->program()));
+        process->deleteLater();
+        setCodecState(QStringLiteral("missing"));
+    });
+    setCodecState(QStringLiteral("installing"));
+    process->start();
+}
+
+void WebView::reloadWithCodecs()
+{
+    if (!m_webView)
+        return;
+    setCodecState({});
+    // GStreamer reads its plugins when the page process starts.
+    trimWebProcess();
+    restore();
+}
+
+// WebKit names a site's data by its registrable domain (example.co.uk for
+// www.example.co.uk); a host without one (an address, localhost) by itself.
+void WebView::clearSiteData(bool allSites)
+{
+    auto *engine = BrowserEngine::instance();
+    if (!engine || !engine->networkSession() || !m_webView)
+        return;
+    WebKitWebsiteDataManager *manager = webkit_network_session_get_website_data_manager(engine->networkSession());
+    QPointer<WebView> self(this);
+    const auto reloadAfter = [self] {
+        if (self && self->m_webView)
+            webkit_web_view_reload(self->m_webView);
+    };
+    using Done = std::function<void()>;
+    if (allSites) {
+        webkit_website_data_manager_clear(manager, WEBKIT_WEBSITE_DATA_ALL, 0, nullptr,
+            +[](GObject *source, GAsyncResult *result, gpointer data) {
+                std::unique_ptr<Done> done(static_cast<Done *>(data));
+                GError *error = nullptr;
+                if (!webkit_website_data_manager_clear_finish(WEBKIT_WEBSITE_DATA_MANAGER(source), result, &error)) {
+                    qWarning("omaweb: clearing site data: %s", error ? error->message : "");
+                    g_clear_error(&error);
+                }
+                (*done)();
+            }, new Done(reloadAfter));
+        return;
+    }
+    const QString host = siteHost();
+    if (host.isEmpty())
+        return;
+    const QString domain = registrableDomain(host);
+    struct Request {
+        QStringList names;
+        Done done;
+    };
+    auto *request = new Request{{host, domain}, reloadAfter};
+    webkit_website_data_manager_fetch(manager, WEBKIT_WEBSITE_DATA_ALL, nullptr,
+        +[](GObject *source, GAsyncResult *result, gpointer data) {
+            std::unique_ptr<Request> request(static_cast<Request *>(data));
+            auto *manager = WEBKIT_WEBSITE_DATA_MANAGER(source);
+            GError *error = nullptr;
+            GList *all = webkit_website_data_manager_fetch_finish(manager, result, &error);
+            if (error) {
+                qWarning("omaweb: reading site data: %s", error->message);
+                g_clear_error(&error);
+            }
+            GList *site = nullptr;
+            for (GList *item = all; item; item = item->next) {
+                auto *data = static_cast<WebKitWebsiteData *>(item->data);
+                if (request->names.contains(QString::fromUtf8(webkit_website_data_get_name(data))))
+                    site = g_list_prepend(site, data);
+            }
+            if (!site) {
+                g_list_free_full(all, reinterpret_cast<GDestroyNotify>(webkit_website_data_unref));
+                request->done();
+                return;
+            }
+            webkit_website_data_manager_remove(manager, WEBKIT_WEBSITE_DATA_ALL, site, nullptr,
+                +[](GObject *source, GAsyncResult *result, gpointer data) {
+                    std::unique_ptr<Done> done(static_cast<Done *>(data));
+                    GError *error = nullptr;
+                    if (!webkit_website_data_manager_remove_finish(WEBKIT_WEBSITE_DATA_MANAGER(source), result, &error)) {
+                        qWarning("omaweb: clearing site data: %s", error ? error->message : "");
+                        g_clear_error(&error);
+                    }
+                    (*done)();
+                }, new Done(std::move(request->done)));
+            g_list_free(site);
+            g_list_free_full(all, reinterpret_cast<GDestroyNotify>(webkit_website_data_unref));
+        }, request);
+}
+
 void WebView::toggleJavaScript()
 {
     auto *engine = BrowserEngine::instance();
@@ -965,7 +1105,7 @@ void WebView::watchForMedia()
     g_signal_connect(m_contentManager, "script-message-received::omawebMedia",
         G_CALLBACK(+[](WebKitUserContentManager *, JSCValue *, WebView *self) {
             if (!std::exchange(s_mediaNoticeShown, true))
-                Q_EMIT self->mediaPluginsMissing(BrowserEngine::missingMediaPackages());
+                self->setCodecState(QStringLiteral("missing"));
             self->stopWatchingForMedia();
         }), this);
     m_mediaWatch = webkit_user_script_new(script, WEBKIT_USER_CONTENT_INJECT_ALL_FRAMES,
@@ -1192,6 +1332,11 @@ void WebView::onLoadChanged(WebKitWebView *, WebKitLoadEvent event, WebView *sel
     if (event == WEBKIT_LOAD_STARTED) {
         self->setError({});
         self->closePopups();
+        // The codecs strip belongs to the page it came up on; an install
+        // still running keeps it. A new page after the install gets a new
+        // page process for a new site, which finds the codecs anyway.
+        if (self->m_codecState != QLatin1String("installing"))
+            self->setCodecState({});
     } else if (event == WEBKIT_LOAD_COMMITTED) {
         // A back/forward-cache restore commits without a network response.
         self->applyFilter(self->siteHost());

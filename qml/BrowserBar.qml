@@ -1,7 +1,7 @@
 // The bar (expose.pen, "Omaweb"): Back, Forward (only when there is
-// somewhere to go), the address field, the JavaScript button and
-// Reload/Stop, with a 2 pt progress line on the edge next to the page.
-// A long press on Reload opens the page menu.
+// somewhere to go), the address field, the page options button (the page
+// options menu: phone or desktop version, JavaScript, clearing site data)
+// and Reload/Stop, with a 2 pt progress line on the edge next to the page.
 // Phones carry it at the bottom, iPads at the top (atBottom).
 //
 // Start: only the field, "Search or enter address". Typing: the field takes
@@ -45,7 +45,7 @@ Rectangle {
     readonly property real buttonsLeft: Math.max(0, 1 - collapse / 0.75)
     readonly property real boxLeft: Math.max(0, Math.min(1, 2 - 2 * collapse))
     signal expandRequested()
-    // A long press on Reload: the page menu (desktop pages, WebGPU).
+    // The page options button: the page options menu.
     signal pageMenuRequested()
 
     transform: Translate { y: bar.shift }
@@ -134,7 +134,7 @@ Rectangle {
             id: field
             x: back.width + forward.width
             height: 46
-            width: row.width - back.width - forward.width - js.width - reload.width
+            width: row.width - back.width - forward.width - options.width - reload.width
 
             readonly property bool searchLook: bar.editing || !bar.started
             readonly property color color: Theme.field
@@ -231,7 +231,7 @@ Rectangle {
                 // own edge, which the buttons push while they narrow or grow,
                 // plays no part, so the address never overshoots either way.
                 readonly property real fieldRestX: 44 * back.openness + 44 * forward.openness
-                readonly property real roomRest: Math.max(0, row.width - fieldRestX - 44 * js.openness - 44 * reload.openness - 28)
+                readonly property real roomRest: Math.max(0, row.width - fieldRestX - 44 * options.openness - 44 * reload.openness - 28)
                 readonly property real domainRest: Math.min(domainText.implicitWidth, roomRest)
                 readonly property real prefixRest: Math.min(prefixText.implicitWidth, Math.max(0, roomRest - domainRest))
                 readonly property real domainStart: fieldRestX + 14 + prefixRest
@@ -297,30 +297,24 @@ Rectangle {
         }
 
         BarCell {
-            id: js
+            id: options
             factor: bar.buttonsLeft
             x: field.x + field.width
             fieldOnRight: false
-            icon: "code"
-            // Off: the same glyph dimmed. Nothing else in the bar dims, so
-            // dim can only mean off.
-            color: bar.page.javascriptEnabled ? Theme.fg : Theme.muted
+            icon: "sliders-horizontal"
             shown: bar.controls && bar.page.siteHost !== ""
-            buttonName: bar.page.javascriptEnabled ? qsTr("Turn JavaScript off on %1").arg(bar.page.siteHost)
-                                                   : qsTr("Turn JavaScript on on %1").arg(bar.page.siteHost)
-            onClicked: bar.page.toggleJavaScript()
+            buttonName: qsTr("Page options")
+            onClicked: bar.pageMenuRequested()
         }
         BarCell {
             id: reload
             factor: bar.buttonsLeft
-            x: js.x + js.width
+            x: options.x + options.width
             fieldOnRight: false
             icon: bar.stopShown ? "x" : "rotate-cw"
             shown: bar.controls
             buttonName: bar.stopShown ? qsTr("Stop") : qsTr("Reload")
-            holdable: true
             onClicked: bar.stopShown ? bar.page.stop() : bar.page.reload()
-            onPressAndHold: bar.pageMenuRequested()
         }
     }
 

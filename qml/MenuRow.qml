@@ -37,7 +37,7 @@ Item {
     }
     Column {
         x: glyph.visible ? 35 : 10
-        width: parent.width - x - (check.visible ? 34 : 10)
+        width: parent.width - x - (check.visible ? 35 : 10)
         anchors.verticalCenter: parent.verticalCenter
         spacing: 2
         T {
@@ -60,9 +60,9 @@ Item {
         id: check
         visible: row.checked
         name: "check"
-        size: 14
+        size: 15
         color: Theme.accent
-        x: parent.width - 24
+        x: parent.width - 25
         anchors.verticalCenter: parent.verticalCenter
     }
     MouseArea {

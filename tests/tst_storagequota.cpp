@@ -4,6 +4,7 @@
 
 #include <QDir>
 #include <QFile>
+#include <QRandomGenerator>
 #include <QTemporaryDir>
 #include <QTest>
 
@@ -118,10 +119,14 @@ private Q_SLOTS:
         QVERIFY(dir.isValid());
         QVERIFY(QDir(dir.path()).mkpath(QStringLiteral("storage/site")));
         QVERIFY(QDir(dir.path()).mkpath(QStringLiteral("apps/game")));
+        // Random bytes: a compressing file system (btrfs, ZFS) would store
+        // a run of one byte in next to no blocks.
         auto write = [&](const QString &name, qint64 size) {
             QFile file(dir.filePath(name));
             QVERIFY(file.open(QIODevice::WriteOnly));
-            QVERIFY(file.write(QByteArray(size, 'x')) == size);
+            QByteArray bytes(size, Qt::Uninitialized);
+            QRandomGenerator::global()->fillRange(reinterpret_cast<quint32 *>(bytes.data()), size / 4);
+            QVERIFY(file.write(bytes) == size);
         };
         write(QStringLiteral("storage/site/data"), 3 * MiB);
         write(QStringLiteral("apps/game/data"), 5 * MiB);
