@@ -1,0 +1,7 @@
+# Interface, wording and icons are designed with Henrik first: a pull request
+# that changes them needs his approval (branch protection requires code-owner
+# reviews on main). Everything else needs one approving review.
+/qml/ @henrikklee
+/data/*.svg @henrikklee
+/data/*.desktop @henrikklee
+/.github/CODEOWNERS @henrikklee
