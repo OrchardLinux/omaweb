@@ -1,9 +1,8 @@
 # Omaweb
 
-An ultra-lightweight web browser for Omarchy A's low-spec devices: the
-32-bit iPhones and iPads with 1 GB of RAM or less, where Firefox is too
-heavy to be usable. It is a crutch for those boards, not a replacement
-for Firefox and not meant to become the standard browser.
+A light, touch-first web browser for Omarchy A's low-spec devices, down to
+the 32-bit iPhones and iPads with 1 GB of RAM or less. It draws pages and
+video with the device's GPU.
 
 To stay light it does as little as possible: one page per window, no tabs,
 bookmarks or history; ads and trackers blocked; JavaScript switchable per
