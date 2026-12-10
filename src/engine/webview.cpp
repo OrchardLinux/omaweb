@@ -625,10 +625,12 @@ gboolean WebView::onDecidePolicy(WebKitWebView *, WebKitPolicyDecision *decision
         WebKitURIRequest *request = action ? webkit_navigation_action_get_request(action) : nullptr;
         const char *rawUri = request ? webkit_uri_request_get_uri(request) : nullptr;
         if (rawUri) {
+            // WebKit shows PDFs in its own viewer under webkit-pdfjs-viewer:.
             const QString scheme = QUrl(QString::fromUtf8(rawUri)).scheme().toLower();
             if (!scheme.isEmpty() && scheme != QLatin1String("http") && scheme != QLatin1String("https")
                 && scheme != QLatin1String("about") && scheme != QLatin1String("file")
-                && scheme != QLatin1String("data") && scheme != QLatin1String("blob")) {
+                && scheme != QLatin1String("data") && scheme != QLatin1String("blob")
+                && scheme != QLatin1String("webkit-pdfjs-viewer")) {
                 webkit_policy_decision_ignore(decision);
                 return TRUE;
             }
