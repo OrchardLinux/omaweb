@@ -203,6 +203,40 @@ private Q_SLOTS:
         QFETCH(QString, domain);
         QCOMPARE(fallbackRegistrableDomain(host), domain);
     }
+
+    void navigationSchemes_data()
+    {
+        QTest::addColumn<QString>("uri");
+        QTest::addColumn<bool>("userInitiated");
+        QTest::addColumn<int>("expected");
+
+        const int allow = int(NavigationSchemeAction::AllowInWebView);
+        const int openExt = int(NavigationSchemeAction::OpenExternal);
+        const int ignore = int(NavigationSchemeAction::Ignore);
+
+        QTest::newRow("https") << "https://x.com/home" << false << allow;
+        QTest::newRow("http") << "http://example.com" << true << allow;
+        QTest::newRow("about") << "about:blank" << false << allow;
+        QTest::newRow("file") << "file:///tmp/test.pdf" << false << allow;
+        QTest::newRow("data") << "data:text/html,hello" << false << allow;
+        QTest::newRow("blob") << "blob:https://example.com/1234" << false << allow;
+        QTest::newRow("javascript") << "javascript:void(0)" << true << allow;
+        QTest::newRow("pdfjs viewer") << "webkit-pdfjs-viewer://pdfjs/web/viewer.html" << false << allow;
+        QTest::newRow("webkit internal") << "webkit://internal" << false << allow;
+        QTest::newRow("auto app redirect") << "twitter://timeline" << false << ignore;
+        QTest::newRow("auto store redirect") << "itms-apps://itunes.apple.com/app/id123" << false << ignore;
+        QTest::newRow("tapped mailto") << "mailto:user@example.com" << true << openExt;
+        QTest::newRow("tapped tel") << "tel:+15551234567" << true << openExt;
+        QTest::newRow("tapped app link") << "twitter://timeline" << true << openExt;
+        QTest::newRow("auto mailto ignored") << "mailto:user@example.com" << false << ignore;
+    }
+    void navigationSchemes()
+    {
+        QFETCH(QString, uri);
+        QFETCH(bool, userInitiated);
+        QFETCH(int, expected);
+        QCOMPARE(int(classifyNavigationScheme(uri, userInitiated)), expected);
+    }
 };
 
 QTEST_GUILESS_MAIN(PageHelpersTest)

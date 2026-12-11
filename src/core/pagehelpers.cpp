@@ -205,4 +205,24 @@ AddressParts splitDisplayAddress(const QString &display, const QString &registra
     return parts;
 }
 
+NavigationSchemeAction classifyNavigationScheme(const QString &uri, bool userInitiated)
+{
+    const QString scheme = QUrl(uri).scheme().toLower();
+    if (scheme.isEmpty()
+        || scheme == QLatin1String("http")
+        || scheme == QLatin1String("https")
+        || scheme == QLatin1String("about")
+        || scheme == QLatin1String("file")
+        || scheme == QLatin1String("data")
+        || scheme == QLatin1String("blob")
+        || scheme == QLatin1String("javascript")
+        || scheme == QLatin1String("view-source")
+        || scheme == QLatin1String("resource")
+        || scheme == QLatin1String("webkit")
+        || scheme.startsWith(QLatin1String("webkit-"))) {
+        return NavigationSchemeAction::AllowInWebView;
+    }
+    return userInitiated ? NavigationSchemeAction::OpenExternal : NavigationSchemeAction::Ignore;
+}
+
 } // namespace omaweb
