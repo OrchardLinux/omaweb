@@ -619,19 +619,27 @@ void WebView::connectSignals()
 
 gboolean WebView::onDecidePolicy(WebKitWebView *, WebKitPolicyDecision *decision, WebKitPolicyDecisionType type, WebView *self)
 {
-    if (type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION) {
+    if (type == WEBKIT_POLICY_DECISION_TYPE_NAVIGATION_ACTION
+        || type == WEBKIT_POLICY_DECISION_TYPE_NEW_WINDOW_ACTION) {
         auto *nav = WEBKIT_NAVIGATION_POLICY_DECISION(decision);
         WebKitNavigationAction *action = webkit_navigation_policy_decision_get_navigation_action(nav);
         WebKitURIRequest *request = action ? webkit_navigation_action_get_request(action) : nullptr;
         const char *rawUri = request ? webkit_uri_request_get_uri(request) : nullptr;
         if (rawUri) {
-            // WebKit shows PDFs in its own viewer under webkit-pdfjs-viewer:.
-            const QString scheme = QUrl(QString::fromUtf8(rawUri)).scheme().toLower();
-            if (!scheme.isEmpty() && scheme != QLatin1String("http") && scheme != QLatin1String("https")
-                && scheme != QLatin1String("about") && scheme != QLatin1String("file")
-                && scheme != QLatin1String("data") && scheme != QLatin1String("blob")
-                && scheme != QLatin1String("webkit-pdfjs-viewer")) {
+            const QString uri = QString::fromUtf8(rawUri);
+            const bool userInitiated = webkit_navigation_action_is_user_gesture(action);
+            const auto schemeAction = omaweb::classifyNavigationScheme(uri, userInitiated);
+            if (schemeAction != omaweb::NavigationSchemeAction::AllowInWebView) {
                 webkit_policy_decision_ignore(decision);
+                if (schemeAction == omaweb::NavigationSchemeAction::OpenExternal) {
+                    const QUrl url(uri);
+                    const QByteArray schemeBytes = url.scheme().toLower().toUtf8();
+                    GAppInfo *handler = g_app_info_get_default_for_uri_scheme(schemeBytes.constData());
+                    if (handler) {
+                        g_object_unref(handler);
+                        QDesktopServices::openUrl(url);
+                    }
+                }
                 return TRUE;
             }
         }

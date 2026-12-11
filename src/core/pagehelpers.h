@@ -68,4 +68,18 @@ QString fallbackRegistrableDomain(const QString &host);
 
 bool isIpAddress(const QString &host);
 
+enum class NavigationSchemeAction {
+    AllowInWebView,
+    OpenExternal,
+    Ignore,
+};
+
+// Decide how a navigation URI's scheme should be handled:
+// - Web and WebKit-internal schemes (http, https, about, file, data, blob,
+//   javascript, webkit-pdfjs-viewer, ...) load inside the WebView as usual.
+// - External schemes (mailto:, tel:, twitter://, itms-apps://, ...) are handed
+//   to the system when user-initiated (a tap/click), and ignored otherwise so
+//   pages that auto-redirect to an app link stay on their web fallback.
+NavigationSchemeAction classifyNavigationScheme(const QString &uri, bool userInitiated);
+
 } // namespace omaweb
