@@ -238,6 +238,24 @@ std::weak_ptr<char> bufferLifetime(WPEBuffer *buffer)
     return *token;
 }
 
+// A resize (the keyboard opening, a rotation) reaches WebKit before its frame
+// at the new size comes back. Until then the last frame is shown at its own
+// scale, from the top left and cut to the view, never stretched to the new
+// size. A difference of a pixel from rounding still fills the view.
+bool frameFitsView(const QRectF &bounds, const QSize &frame, qreal scale)
+{
+    if (frame.isEmpty() || scale <= 0)
+        return true;
+    return qAbs(frame.width() / scale - bounds.width()) <= 1 && qAbs(frame.height() / scale - bounds.height()) <= 1;
+}
+
+QRectF unstretchedRect(const QRectF &bounds, const QSize &frame, qreal scale)
+{
+    if (frameFitsView(bounds, frame, scale))
+        return bounds;
+    return QRectF(bounds.topLeft(), QSizeF(qMin(bounds.width(), frame.width() / scale), qMin(bounds.height(), frame.height() / scale)));
+}
+
 class FrameNode : public QSGSimpleTextureNode
 {
 public:
@@ -1838,9 +1856,14 @@ QSGNode *WebView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
             if (problem.isEmpty())
                 problem = QStringLiteral("WebKit sent shared memory although a DRM device was given");
         }
-        if (node && node->texture())
-            node->setRect(boundingRect());
-        else {
+        if (node && node->texture()) {
+            const qreal scale = m_window->effectiveDevicePixelRatio();
+            const QRectF rect = unstretchedRect(boundingRect(), bufferSize, scale);
+            node->setRect(rect);
+            node->setSourceRect(frameFitsView(boundingRect(), bufferSize, scale)
+                ? QRectF(QPointF(0, 0), QSizeF(bufferSize))
+                : QRectF(0, 0, rect.width() * scale, rect.height() * scale));
+        } else {
             delete node;
             node = nullptr;
         }
@@ -1873,7 +1896,9 @@ QSGNode *WebView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
             g_clear_error(&error);
         }
 
-        const QRectF bounds = boundingRect();
+        const qreal scale = m_window->effectiveDevicePixelRatio();
+        const bool fits = frameFitsView(boundingRect(), root->image.size(), scale);
+        const QRectF bounds = unstretchedRect(boundingRect(), root->image.size(), scale);
         const int tiles = qMax(1, qCeil(bounds.height() / tileHeight));
         while (root->childCount() < tiles)
             root->appendChildNode(new BufferTileNode);
@@ -1882,8 +1907,8 @@ QSGNode *WebView::updatePaintNode(QSGNode *oldNode, UpdatePaintNodeData *)
             root->removeChildNode(last);
             delete last;
         }
-        const double sx = bounds.width() > 0 ? root->image.width() / bounds.width() : 1.0;
-        const double sy = bounds.height() > 0 ? root->image.height() / bounds.height() : 1.0;
+        const double sx = !fits ? scale : bounds.width() > 0 ? root->image.width() / bounds.width() : 1.0;
+        const double sy = !fits ? scale : bounds.height() > 0 ? root->image.height() / bounds.height() : 1.0;
         int index = 0;
         for (QSGNode *child = root->firstChild(); child; child = child->nextSibling(), ++index) {
             auto *tile = static_cast<BufferTileNode *>(child);

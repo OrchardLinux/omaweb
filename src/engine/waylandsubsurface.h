@@ -73,6 +73,7 @@ private:
     void map();
     void unmap();
     void updateGeometry();
+    void applyViewport();
     void setOpaqueRegion();
     void stack();
     // False when the frame could not be submitted (nothing committed).
@@ -96,6 +97,8 @@ private:
     Buffer *m_current = nullptr;
     QRectF m_geometry;
     QRect m_surfaceGeometry;
+    // The size of the frame on the surface, in buffer pixels.
+    QSize m_bufferSize;
     bool m_mapped = false;
     bool m_waitingForRelease = false;
     bool m_needsAck = false;
