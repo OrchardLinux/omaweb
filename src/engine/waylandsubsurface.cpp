@@ -10,6 +10,7 @@
 #include <QDeadlineTimer>
 #include <QGuiApplication>
 #include <QQuickWindow>
+#include <QtMath>
 #include <QSocketNotifier>
 #include <QtWaylandClient/private/qwaylandwindow_p.h>
 #include <libdrm/drm_fourcc.h>
@@ -530,6 +531,7 @@ void WaylandSubsurface::unmap()
         m_surface = nullptr;
         m_parent = nullptr;
         m_surfaceGeometry = {};
+        m_bufferSize = {};
     }
     // A hidden surface may never receive frame.done. Keep its last buffer
     // for a static page when Qt recreates the parent on the next show.
@@ -558,11 +560,35 @@ void WaylandSubsurface::updateGeometry()
         return;
     m_surfaceGeometry = geometry;
     wl_subsurface_set_position(m_subsurface, geometry.x(), geometry.y());
-    wp_viewport_set_destination(m_viewport, geometry.width(), geometry.height());
+    applyViewport();
     wl_surface_commit(m_surface);
     // Subsurface stacking and position take effect on a parent commit,
     // even in desynchronized mode. The software chrome may be idle.
     wl_surface_commit(m_parent);
+}
+
+// A resize (the keyboard opening, a rotation) reaches WebKit before its frame
+// at the new size comes back. Until then the last frame stays at its own
+// scale, from the top left and cut to the view: never stretched to the new
+// size. A difference of a pixel from rounding is still filled.
+void WaylandSubsurface::applyViewport()
+{
+    const QSize area = m_surfaceGeometry.size();
+    auto *platform = m_window ? static_cast<QWaylandWindow *>(m_window->handle()) : nullptr;
+    const qreal scale = platform ? platform->devicePixelRatio() : 1.0;
+    const QSizeF frame = QSizeF(m_bufferSize) / scale;
+    if (m_bufferSize.isEmpty() || area.isEmpty() || scale <= 0
+        || (qAbs(frame.width() - area.width()) <= 1 && qAbs(frame.height() - area.height()) <= 1)) {
+        wp_viewport_set_source(m_viewport, wl_fixed_from_int(-1), wl_fixed_from_int(-1), wl_fixed_from_int(-1), wl_fixed_from_int(-1));
+        wp_viewport_set_destination(m_viewport, area.width(), area.height());
+        return;
+    }
+    const int width = qMax(1, qMin(area.width(), qFloor(frame.width())));
+    const int height = qMax(1, qMin(area.height(), qFloor(frame.height())));
+    wp_viewport_set_source(m_viewport, wl_fixed_from_int(0), wl_fixed_from_int(0),
+        wl_fixed_from_double(qMin<qreal>(m_bufferSize.width(), width * scale)),
+        wl_fixed_from_double(qMin<qreal>(m_bufferSize.height(), height * scale)));
+    wp_viewport_set_destination(m_viewport, width, height);
 }
 
 WaylandSubsurface::Present WaylandSubsurface::present(WPEBufferDMABuf *buffer, const WPERectangle *damage, guint n, bool opaque)
@@ -643,6 +669,12 @@ bool WaylandSubsurface::attach(const WPERectangle *damage, guint n)
         }
     }
     m_current->busy = true;
+    const QSize bufferSize(wpe_buffer_get_width(m_current->held), wpe_buffer_get_height(m_current->held));
+    if (bufferSize != m_bufferSize) {
+        // The viewport's source must lie inside the buffer of this commit.
+        m_bufferSize = bufferSize;
+        applyViewport();
+    }
     wl_surface_attach(m_surface, m_current->proxy, 0, 0);
     if (n) {
         for (guint i = 0; i < n; ++i)
