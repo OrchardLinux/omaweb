@@ -1979,6 +1979,8 @@ void WebView::mouseReleaseEvent(QMouseEvent *event)
         pointerModifiers(event->buttons(), event->modifiers()), wpeButton(event->button()), p.x(), p.y(), 0);
     wpe_view_event(view, wpeEvent);
     wpe_event_unref(wpeEvent);
+    if (event->button() == Qt::LeftButton)
+        showInputPanelForTap();
 }
 
 void WebView::hoverMoveEvent(QHoverEvent *event)
@@ -2074,6 +2076,13 @@ void WebView::touchEvent(QTouchEvent *event)
             Q_EMIT dragged(m_dragTravel > 0 ? 1 : -1);
             m_dragTravel = 0;
         }
+    }
+
+    // A tap: one finger lifted where it went down, before the long press.
+    if (event->type() == QEvent::TouchEnd && event->points().size() == 1 && m_longPressTimer.isActive()) {
+        const QEventPoint &point = event->points().constFirst();
+        if (point.id() == m_longPressId && QLineF(point.position(), m_longPressStart).length() <= 12)
+            showInputPanelForTap();
     }
 
     // One finger held still for half a second: the long-press menu.
@@ -2180,6 +2189,18 @@ void WebView::imeFocusIn(WPEInputMethodContext *context)
     im->update(Qt::ImQueryAll);
     if (hasActiveFocus() && !(wpe_input_method_context_get_input_hints(context) & WPE_INPUT_HINT_INHIBIT_OSK))
         im->show();
+}
+
+// WebKit reports a field's focus only when it changes, so a tap on the field
+// that has it already (one the page focused by itself, as a search page does,
+// or one whose keyboard the user closed) would never bring the keyboard back.
+// Ask for it on every tap while a field has the focus, as a native text field
+// does. A tap that moves the focus off the field closes it again through
+// imeFocusOut(): WebKit tells no embedder where a tap left the focus.
+void WebView::showInputPanelForTap()
+{
+    if (m_imContext && hasActiveFocus() && !(wpe_input_method_context_get_input_hints(m_imContext) & WPE_INPUT_HINT_INHIBIT_OSK))
+        QGuiApplication::inputMethod()->show();
 }
 
 void WebView::imeFocusOut(WPEInputMethodContext *context)

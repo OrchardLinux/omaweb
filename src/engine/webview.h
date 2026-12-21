@@ -333,6 +333,7 @@ private:
     void trackDownload(WebKitDownload *download);
     void releaseDownload();
     void longPress();
+    void showInputPanelForTap();
 
     WebKitWebView *m_webView = nullptr;
     WebKitUserContentManager *m_contentManager = nullptr;
