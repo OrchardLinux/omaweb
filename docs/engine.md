@@ -70,6 +70,9 @@ Text input uses Qt's input method: when the page focuses an editable field,
 the view asks Qt for the on-screen keyboard and passes the caret, the
 surrounding text and the field's purpose (URL, e-mail, number, password)
 on; committed text, preedit and deletions go back to WebKit.
+Every tap or click while a field has the focus asks for the keyboard
+again, so a field the page focused by itself, or one whose keyboard was
+closed, brings it back when tapped.
 
 ### The WebView contract
 
