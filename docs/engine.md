@@ -74,6 +74,9 @@ Every tap or click while a field has the focus asks for the keyboard
 again, so a field the page focused by itself, or one whose keyboard was
 closed, brings it back when tapped.
 
+The pages' clipboard is Qt's, so the system's (`wpeclipboard.cpp`): text,
+HTML, links and images go both ways between pages and other apps.
+
 ### The WebView contract
 
 Properties: `url`, `title`, `siteHost`, `loading`, `progress`, `canGoBack`,
