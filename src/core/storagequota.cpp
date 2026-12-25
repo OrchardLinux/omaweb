@@ -7,9 +7,13 @@
 #include <cmath>
 #include <vector>
 
-#include <fts.h>
+#include <cstring>
+
+#include <dirent.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <unistd.h>
 
 namespace omaweb {
 
@@ -23,6 +27,46 @@ double ratioOr(const QByteArray &text, double fallback)
     bool ok = false;
     const double ratio = text.toDouble(&ok);
     return ok && ratio >= 0 && ratio <= 1 ? ratio : fallback;
+}
+
+// The bytes the files below the directory open at fd take on disk; closes
+// fd. Doesn't follow symbolic links (it counts the link itself), stays on the
+// directory's file system, and skips the directories named in skipped.
+//
+// No fts: on 32-bit ARM glibc's fts reads directories with 32-bit offsets
+// even in its 64-bit build (io/fts.c, __readdir), and ext4 hands a 64-bit
+// process (a 32-bit program under qemu-arm) 64-bit offsets, so readdir fails
+// with EOVERFLOW and fts sees an empty directory. readdir and fstatat here
+// take 64-bit offsets (_FILE_OFFSET_BITS=64, CMakeLists.txt), which also
+// counts files over 2 GiB, whose 32-bit stat fails with EOVERFLOW.
+quint64 allocatedBelow(int fd, const QByteArray &path, dev_t device, const std::vector<QByteArray> &skipped)
+{
+    DIR *dir = fdopendir(fd);
+    if (!dir) {
+        close(fd);
+        return 0;
+    }
+    quint64 bytes = 0;
+    while (const dirent *entry = readdir(dir)) {
+        const char *name = entry->d_name;
+        if (!std::strcmp(name, ".") || !std::strcmp(name, ".."))
+            continue;
+        struct stat status;
+        if (fstatat(dirfd(dir), name, &status, AT_SYMLINK_NOFOLLOW) != 0)
+            continue;
+        if (!S_ISDIR(status.st_mode)) {
+            bytes += quint64(status.st_blocks) * 512;
+            continue;
+        }
+        const QByteArray child = path + '/' + name;
+        if (status.st_dev != device || std::find(skipped.begin(), skipped.end(), child) != skipped.end())
+            continue;
+        const int childFd = openat(dirfd(dir), name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (childFd >= 0)
+            bytes += allocatedBelow(childFd, child, device, skipped);
+    }
+    closedir(dir);
+    return bytes;
 }
 
 } // namespace
@@ -59,26 +103,15 @@ StorageVolume storageVolume(const QString &directory, const QStringList &skip)
     std::vector<QByteArray> skipped;
     for (const QString &name : skip)
         skipped.push_back(path + '/' + QFile::encodeName(name));
-    char *roots[] = {const_cast<char *>(path.constData()), nullptr};
-    FTS *walk = fts_open(roots, FTS_PHYSICAL | FTS_NOCHDIR | FTS_XDEV, nullptr);
-    if (!walk)
+    const int fd = open(path.constData(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0)
         return volume;
-    while (FTSENT *entry = fts_read(walk)) {
-        switch (entry->fts_info) {
-        case FTS_D:
-            if (std::find(skipped.begin(), skipped.end(), QByteArray(entry->fts_path)) != skipped.end())
-                fts_set(walk, entry, FTS_SKIP);
-            break;
-        case FTS_F:
-        case FTS_SL:
-        case FTS_DEFAULT:
-            volume.siteData += quint64(entry->fts_statp->st_blocks) * 512;
-            break;
-        default:
-            break;
-        }
+    struct stat status;
+    if (fstat(fd, &status) != 0) {
+        close(fd);
+        return volume;
     }
-    fts_close(walk);
+    volume.siteData = allocatedBelow(fd, path, status.st_dev, skipped);
     return volume;
 }
 
