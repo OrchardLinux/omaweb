@@ -62,6 +62,7 @@ if(OMAWEB_BUILD_APP)
         src/engine/browserengine.cpp src/engine/browserengine.h
         src/engine/webkitfilterstore.cpp src/engine/webkitfilterstore.h
         src/engine/webview.cpp src/engine/webview.h
+        src/engine/wpeclipboard.cpp src/engine/wpeclipboard.h
         src/engine/wpeplatform.cpp src/engine/wpeplatform.h
         src/fileicons.cpp src/fileicons.h
         src/theme.cpp src/theme.h

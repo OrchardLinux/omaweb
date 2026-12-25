@@ -1,5 +1,6 @@
 #include "wpeplatform.h"
 #include "waylandsubsurface.h"
+#include "wpeclipboard.h"
 
 #include "../core/devbuild.h"
 
@@ -218,6 +219,7 @@ struct OmawebDisplay {
     gboolean explicitSync;
     OmawebScreen *screen;
     WPEBufferFormats *opaqueFormats;
+    WPEClipboard *clipboard;
 };
 struct OmawebDisplayClass {
     WPEDisplayClass parent_class;
@@ -480,6 +482,7 @@ static void omawebDisplayFinalize(GObject *object)
     g_clear_object(&self->screen);
     g_clear_object(&self->opaqueFormats);
     g_clear_object(&self->waylandFormats);
+    g_clear_object(&self->clipboard);
     g_free(self->drmProblem);
     G_OBJECT_CLASS(omaweb_display_parent_class)->finalize(object);
 }
@@ -511,6 +514,12 @@ static void omaweb_display_class_init(OmawebDisplayClass *klass)
     displayClass->use_explicit_sync = omawebDisplayUseExplicitSync;
     displayClass->get_drm_device = omawebDisplayGetDRMDevice;
     displayClass->create_input_method_context = omawebDisplayCreateInputMethodContext;
+    displayClass->get_clipboard = [](WPEDisplay *display) -> WPEClipboard * { // transfer none
+        auto *self = OMAWEB_DISPLAY(display);
+        if (!self->clipboard)
+            self->clipboard = omaweb::createClipboard(display);
+        return self->clipboard;
+    };
     // Without Wayland advertisements WPE falls back to querying the EGL display.
 }
 
