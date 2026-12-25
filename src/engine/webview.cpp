@@ -302,7 +302,7 @@ public:
                 *problem = QStringLiteral("cannot wrap the EGL image texture");
                 return false;
             }
-            setTexture(wrapper);
+            useTexture(wrapper);
             frame->texture.reset(wrapper);
         }
         if (cache) {
@@ -341,10 +341,26 @@ private:
     void show(const std::shared_ptr<FrameTexture> &frame)
     {
         if (texture() != frame->texture.get())
-            setTexture(frame->texture.get());
+            useTexture(frame->texture.get());
         m_active = frame;
     }
 
+    // setTexture() works the texture coordinates out again for the new
+    // texture's size, but marks only the material dirty, so the renderer
+    // keeps the vertices it uploaded before. setRect() and setSourceRect()
+    // do not help when the rectangles stay the same: after the view shrank,
+    // the last frame's cut-out is as large as the first new frame. That
+    // frame was then drawn with the old coordinates, stretched, until the
+    // next resize.
+    void useTexture(QSGTexture *next)
+    {
+        setTexture(next);
+        const QSize size = next->textureSize();
+        if (std::exchange(m_textureSize, size) != size)
+            markDirty(DirtyGeometry);
+    }
+
+    QSize m_textureSize;
     QHash<WPEBuffer *, std::shared_ptr<FrameTexture>> m_buffers;
     std::shared_ptr<FrameTexture> m_single;
     std::shared_ptr<FrameTexture> m_active;
