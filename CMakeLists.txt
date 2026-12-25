@@ -38,6 +38,9 @@ add_library(omaweb_core STATIC
 )
 target_include_directories(omaweb_core PUBLIC src)
 target_link_libraries(omaweb_core PUBLIC Qt6::Core Qt6::Network)
+# 64-bit file offsets, sizes and inode numbers on 32-bit ARM too: the storage
+# measurement reads directories and file sizes beyond 32 bits.
+target_compile_definitions(omaweb_core PRIVATE _FILE_OFFSET_BITS=64)
 if(OMAWEB_DEVELOPER_BUILD)
     target_compile_definitions(omaweb_core PUBLIC OMAWEB_DEVELOPER_BUILD)
 endif()

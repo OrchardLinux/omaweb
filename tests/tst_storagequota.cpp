@@ -130,13 +130,24 @@ private Q_SLOTS:
         };
         write(QStringLiteral("storage/site/data"), 3 * MiB);
         write(QStringLiteral("apps/game/data"), 5 * MiB);
+        // A file over 2 GiB, sparse but for its last MiB: its size needs 64
+        // bits on 32-bit ARM too.
+        {
+            QFile file(dir.filePath(QStringLiteral("storage/site/large")));
+            QVERIFY(file.open(QIODevice::WriteOnly));
+            QVERIFY(file.resize(3 * GiB - MiB));
+            QVERIFY(file.seek(3 * GiB - MiB));
+            QByteArray bytes(MiB, Qt::Uninitialized);
+            QRandomGenerator::global()->fillRange(reinterpret_cast<quint32 *>(bytes.data()), MiB / 4);
+            QVERIFY(file.write(bytes) == qint64(MiB));
+        }
 
         const StorageVolume all = storageVolume(dir.path());
         QVERIFY(all.capacity > 0);
         QVERIFY(all.free <= all.capacity);
-        QVERIFY(all.siteData >= 8 * MiB);
+        QVERIFY(all.siteData >= 9 * MiB);
         const StorageVolume browser = storageVolume(dir.path(), {QStringLiteral("apps")});
-        QVERIFY(browser.siteData >= 3 * MiB);
+        QVERIFY(browser.siteData >= 4 * MiB);
         QVERIFY(browser.siteData < 5 * MiB);
         QCOMPARE(storageVolume(dir.filePath(QStringLiteral("missing"))).siteData, quint64(0));
     }
