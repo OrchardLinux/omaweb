@@ -449,6 +449,10 @@ QString WebView::url() const
     // address; the bar shows the one that failed, with its error page.
     if (!m_errorKind.isEmpty() && !m_failedUri.isEmpty())
         return m_failedUri;
+    // Stopping or losing the page process clears WebKit's URI; keep the last
+    // address so the bar (and Reload) stay on the page until a new load.
+    if (m_trimmed && !m_trimmedUri.isEmpty())
+        return m_trimmedUri;
     return QString::fromUtf8(webkit_web_view_get_uri(m_webView));
 }
 
@@ -504,14 +508,17 @@ void WebView::load(const QString &uri)
         Q_EMIT urlChanged();
         return;
     }
-    if (m_trimmed) {
-        m_trimmed = false;
+    const QString target = uri;
+    const bool wasTrimmed = std::exchange(m_trimmed, false);
+    if (wasTrimmed)
         m_trimmedUri.clear();
-        Q_EMIT trimmedChanged();
-    }
     forceActiveFocus();
-    applyUserAgentFor(omaweb::siteHost(uri));
-    webkit_web_view_load_uri(m_webView, uri.toUtf8().constData());
+    applyUserAgentFor(omaweb::siteHost(target));
+    webkit_web_view_load_uri(m_webView, target.toUtf8().constData());
+    if (wasTrimmed) {
+        Q_EMIT trimmedChanged();
+        Q_EMIT urlChanged();
+    }
 }
 
 // The destination's user agent goes with the history navigation itself.
@@ -524,22 +531,47 @@ void WebView::goBack()
 {
     if (!m_webView)
         return;
-    applyUserAgentFor(historySite(webkit_back_forward_list_get_back_item(webkit_web_view_get_back_forward_list(m_webView))));
+    auto *item = webkit_back_forward_list_get_back_item(webkit_web_view_get_back_forward_list(m_webView));
+    if (!item)
+        return;
+    const bool wasTrimmed = std::exchange(m_trimmed, false);
+    if (wasTrimmed)
+        m_trimmedUri.clear();
+    applyUserAgentFor(historySite(item));
     webkit_web_view_go_back(m_webView);
+    if (wasTrimmed) {
+        Q_EMIT trimmedChanged();
+        Q_EMIT urlChanged();
+    }
 }
 
 void WebView::goForward()
 {
     if (!m_webView)
         return;
-    applyUserAgentFor(historySite(webkit_back_forward_list_get_forward_item(webkit_web_view_get_back_forward_list(m_webView))));
+    auto *item = webkit_back_forward_list_get_forward_item(webkit_web_view_get_back_forward_list(m_webView));
+    if (!item)
+        return;
+    const bool wasTrimmed = std::exchange(m_trimmed, false);
+    if (wasTrimmed)
+        m_trimmedUri.clear();
+    applyUserAgentFor(historySite(item));
     webkit_web_view_go_forward(m_webView);
+    if (wasTrimmed) {
+        Q_EMIT trimmedChanged();
+        Q_EMIT urlChanged();
+    }
 }
 
 void WebView::reload()
 {
-    if (m_webView)
-        webkit_web_view_reload(m_webView);
+    if (!m_webView)
+        return;
+    if (m_trimmed) {
+        restore();
+        return;
+    }
+    webkit_web_view_reload(m_webView);
 }
 
 void WebView::stop()
@@ -574,8 +606,12 @@ void WebView::setDesktopPages(bool desktop)
         return;
     }
     Q_EMIT desktopPagesChanged();
-    if (applyUserAgentFor(host))
-        reloadForNewSettings();
+    if (applyUserAgentFor(host)) {
+        if (m_trimmed && m_mapped)
+            restore();
+        else
+            reloadForNewSettings();
+    }
 }
 
 // The site's user agent in this view's settings; true when it changed. It
@@ -697,8 +733,8 @@ void WebView::clearSiteData(bool allSites)
     WebKitWebsiteDataManager *manager = webkit_network_session_get_website_data_manager(engine->networkSession());
     QPointer<WebView> self(this);
     const auto reloadAfter = [self] {
-        if (self && self->m_webView)
-            webkit_web_view_reload(self->m_webView);
+        if (self && self->m_webView && (!self->m_trimmed || self->m_mapped))
+            self->reload();
     };
     using Done = std::function<void()>;
     if (allSites) {
@@ -774,7 +810,7 @@ void WebView::toggleJavaScript()
     applyPageCache();
     webkit_settings_set_enable_javascript(settings(), enable);
     Q_EMIT javascriptChanged();
-    webkit_web_view_reload(m_webView);
+    reload();
 }
 
 void WebView::trimWebProcess()
@@ -782,8 +818,8 @@ void WebView::trimWebProcess()
     if (!m_webView || m_trimmed)
         return;
     m_trimmedUri = url();
-    webkit_web_view_stop_loading(m_webView);
     m_trimmed = true;
+    webkit_web_view_stop_loading(m_webView);
     webkit_web_view_terminate_web_process(m_webView);
     releaseFrameBuffers();
     Q_EMIT trimmedChanged();
@@ -1390,6 +1426,11 @@ gboolean WebView::onDecidePolicy(WebKitWebView *, WebKitPolicyDecision *decision
 void WebView::onLoadChanged(WebKitWebView *, WebKitLoadEvent event, WebView *self)
 {
     if (event == WEBKIT_LOAD_STARTED) {
+        if (std::exchange(self->m_trimmed, false)) {
+            self->m_trimmedUri.clear();
+            Q_EMIT self->trimmedChanged();
+            Q_EMIT self->urlChanged();
+        }
         self->setError({});
         self->closePopups();
         // The codecs strip belongs to the page it came up on; an install
@@ -1442,8 +1483,8 @@ void WebView::onWebProcessTerminated(WebKitWebView *, WebKitWebProcessTerminatio
 {
     self->m_ready = false;
     if (!self->m_trimmed) {
-        self->m_trimmed = true;
         self->m_trimmedUri = self->url();
+        self->m_trimmed = true;
         Q_EMIT self->trimmedChanged();
     }
     self->releaseFrameBuffers();
@@ -2423,7 +2464,7 @@ void WebView::leaveErrorPage()
     if (canGoBack())
         goBack();
     else if (m_webView)
-        webkit_web_view_load_uri(m_webView, "about:blank");
+        load(QStringLiteral("about:blank"));
 }
 
 // <select>: WebKit asks for its list as a menu. (A <select multiple> is
