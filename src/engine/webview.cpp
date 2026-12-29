@@ -15,6 +15,7 @@
 #include <QDBusMessage>
 #include <QDesktopServices>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
 #include <QGuiApplication>
 #include <QImage>
@@ -1193,6 +1194,25 @@ void WebView::createWebView()
     // navigator.storage: sites can see their quota (estimate) and ask to
     // keep their data (persist), as games that cache large assets do.
     enableFeatures(settings, {"StorageAPI", "StorageAPIEstimate"});
+    // PowerVR (A8..A11's zink path) cannot render WebKit's GPU shaders; fall
+    // back to CPU painting and composition there, as MiniBrowser does with
+    // -HardwareAcceleration,-UseSkiaForComposition,-AcceleratedCompositing.
+    bool powerVR = false;
+    for (const QString &node : QDir(QStringLiteral("/sys/class/drm")).entryList({QStringLiteral("renderD*")}, QDir::Dirs)) {
+        const QString target = QFile::symLinkTarget(QStringLiteral("/sys/class/drm/") + node + QStringLiteral("/device/driver"));
+        if (QFileInfo(target).fileName() == QLatin1String("powervr")) {
+            powerVR = true;
+            break;
+        }
+    }
+    if (powerVR) {
+        if (WebKitFeatureList *features = webkit_settings_get_all_features()) {
+            for (const char *name : {"HardwareAcceleration", "UseSkiaForComposition", "AcceleratedCompositing"}) {
+                if (WebKitFeature *feature = webkit_feature_list_find(features, name))
+                    webkit_settings_set_feature_enabled(settings, feature, FALSE);
+            }
+        }
+    }
 #ifdef OMAWEB_DEVELOPER_BUILD
     applyDeveloperSwitches(settings);
 #endif
