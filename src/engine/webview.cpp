@@ -1194,20 +1194,30 @@ void WebView::createWebView()
     // navigator.storage: sites can see their quota (estimate) and ask to
     // keep their data (persist), as games that cache large assets do.
     enableFeatures(settings, {"StorageAPI", "StorageAPIEstimate"});
-    // PowerVR (A8..A11's zink path) cannot render WebKit's GPU shaders; fall
-    // back to CPU painting and composition there, as MiniBrowser does with
-    // -HardwareAcceleration,-UseSkiaForComposition,-AcceleratedCompositing.
+    // The A8, A8X, A9 and A10 draw OpenGL on Mesa's powervr Vulkan through
+    // Zink. There WebKit's GPU path shows a blank page: Mesa's G5P compiler
+    // refuses its fragment shaders ("G5P refuses: fragment shader: ...
+    // encoder rejects the fields (A8 no-perspective iterator not captured)")
+    // and the pipeline is drawn without programs. Paint on the CPU instead:
+    // HardwareAcceleration off and AcceleratedCompositing off. Either one on
+    // takes the GPU path and the shaders are refused; UseSkiaForComposition
+    // is not the cause (on with the two off, pages render). The A11 is a
+    // powervr device too, but Mesa drives it with asahi (omarchy-a#624 keys
+    // it apart): leave it alone.
     bool powerVR = false;
     for (const QString &node : QDir(QStringLiteral("/sys/class/drm")).entryList({QStringLiteral("renderD*")}, QDir::Dirs)) {
-        const QString target = QFile::symLinkTarget(QStringLiteral("/sys/class/drm/") + node + QStringLiteral("/device/driver"));
-        if (QFileInfo(target).fileName() == QLatin1String("powervr")) {
-            powerVR = true;
-            break;
-        }
+        const QString device = QStringLiteral("/sys/class/drm/") + node + QStringLiteral("/device");
+        if (QFileInfo(QFile::symLinkTarget(device + QStringLiteral("/driver"))).fileName() != QLatin1String("powervr"))
+            continue;
+        QFile compatible(device + QStringLiteral("/of_node/compatible"));
+        if (compatible.open(QIODevice::ReadOnly) && compatible.readAll().contains("apple,t8015-gpu"))
+            continue;
+        powerVR = true;
+        break;
     }
     if (powerVR) {
         if (WebKitFeatureList *features = webkit_settings_get_all_features()) {
-            for (const char *name : {"HardwareAcceleration", "UseSkiaForComposition", "AcceleratedCompositing"}) {
+            for (const char *name : {"HardwareAcceleration", "AcceleratedCompositing"}) {
                 if (WebKitFeature *feature = webkit_feature_list_find(features, name))
                     webkit_settings_set_feature_enabled(settings, feature, FALSE);
             }
