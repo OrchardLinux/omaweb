@@ -1004,6 +1004,16 @@ static void enableFeatures(WebKitSettings *settings, std::initializer_list<const
     webkit_feature_list_unref(features);
 }
 
+static void disableFeatures(WebKitSettings *settings, std::initializer_list<const char *> identifiers)
+{
+    WebKitFeatureList *features = webkit_settings_get_all_features();
+    for (const char *identifier : identifiers) {
+        if (auto *feature = webkit_feature_list_find(features, identifier))
+            webkit_settings_set_feature_enabled(settings, feature, FALSE);
+    }
+    webkit_feature_list_unref(features);
+}
+
 // A paused <video> leaving fullscreen through its media controls
 // (webkitExitFullscreen(), which rebuilds the element's compositing layer)
 // has no new frame for its rebuilt layer: the box stays empty until
@@ -1194,35 +1204,34 @@ void WebView::createWebView()
     // navigator.storage: sites can see their quota (estimate) and ask to
     // keep their data (persist), as games that cache large assets do.
     enableFeatures(settings, {"StorageAPI", "StorageAPIEstimate"});
-    // The A8, A8X, A9 and A10 draw OpenGL on Mesa's powervr Vulkan through
-    // Zink. There WebKit's GPU path shows a blank page: Mesa's G5P compiler
-    // refuses its fragment shaders ("G5P refuses: fragment shader: ...
-    // encoder rejects the fields (A8 no-perspective iterator not captured)")
-    // and the pipeline is drawn without programs. Paint on the CPU instead:
-    // HardwareAcceleration off and AcceleratedCompositing off. Either one on
-    // takes the GPU path and the shaders are refused; UseSkiaForComposition
-    // is not the cause (on with the two off, pages render). The A11 is a
-    // powervr device too, but Mesa drives it with asahi (omarchy-a#624 keys
-    // it apart): leave it alone.
-    bool powerVR = false;
+    // On the A8 (T7000) and A8X (T7001), which draw OpenGL on Mesa's powervr
+    // Vulkan through Zink, WebKit's GPU path shows a blank page: Mesa's G5P
+    // compiler refuses its fragment shaders ("G5P refuses: fragment shader:
+    // ... encoder rejects the fields (A8 no-perspective iterator not
+    // captured)") and the pipeline is drawn without programs. Paint on the
+    // CPU there: HardwareAcceleration off and AcceleratedCompositing off.
+    // Either one on takes the GPU path and the shaders are refused;
+    // UseSkiaForComposition is not the cause (on with the two off, pages
+    // render on the j97). The other powervr boards keep the GPU path: the A7
+    // does not hit the refusal and the A9 and A10 have no omaweb runs here.
+    // Mesa's pvr has a fix for the refusal (OrchardLinux/mesa#199); once it
+    // lands this switch can go.
+    bool powervrA8 = false;
     for (const QString &node : QDir(QStringLiteral("/sys/class/drm")).entryList({QStringLiteral("renderD*")}, QDir::Dirs)) {
         const QString device = QStringLiteral("/sys/class/drm/") + node + QStringLiteral("/device");
         if (QFileInfo(QFile::symLinkTarget(device + QStringLiteral("/driver"))).fileName() != QLatin1String("powervr"))
             continue;
         QFile compatible(device + QStringLiteral("/of_node/compatible"));
-        if (compatible.open(QIODevice::ReadOnly) && compatible.readAll().contains("apple,t8015-gpu"))
+        if (!compatible.open(QIODevice::ReadOnly))
             continue;
-        powerVR = true;
-        break;
-    }
-    if (powerVR) {
-        if (WebKitFeatureList *features = webkit_settings_get_all_features()) {
-            for (const char *name : {"HardwareAcceleration", "AcceleratedCompositing"}) {
-                if (WebKitFeature *feature = webkit_feature_list_find(features, name))
-                    webkit_settings_set_feature_enabled(settings, feature, FALSE);
-            }
+        const QByteArray compat = compatible.readAll();
+        if (compat.contains("apple,t7000-gpu") || compat.contains("apple,t7001-gpu")) {
+            powervrA8 = true;
+            break;
         }
     }
+    if (powervrA8)
+        disableFeatures(settings, {"HardwareAcceleration", "AcceleratedCompositing"});
 #ifdef OMAWEB_DEVELOPER_BUILD
     applyDeveloperSwitches(settings);
 #endif
