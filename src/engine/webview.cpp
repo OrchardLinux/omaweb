@@ -15,7 +15,9 @@
 #include <QDBusMessage>
 #include <QDesktopServices>
 #include <QDir>
+#include <QFile>
 #include <QFileInfo>
+#include <QHash>
 #include <QGuiApplication>
 #include <QImage>
 #include <QLineF>
@@ -897,32 +899,45 @@ WebKitSettings *WebView::settings() const
 // WPE 2.54 does not expose the PID of a view. Walk our children (including
 // the sandbox launcher) on request. With several page processes the PID is
 // ambiguous, so report zero instead of attributing another window's work.
+// /proc/<pid>/task/<tid>/children needs CONFIG_PROC_CHILDREN, which the
+// Orchard kernels do not set, so every process's parent is read instead.
 static qint64 webProcessPid()
 {
+    QHash<qint64, QList<qint64>> children;
+    QHash<qint64, QByteArray> names;
+    const QDir proc(QStringLiteral("/proc"));
+    for (const QString &entry : proc.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
+        bool ok = false;
+        const qint64 pid = entry.toLongLong(&ok);
+        if (!ok)
+            continue;
+        QFile stat(QStringLiteral("/proc/%1/stat").arg(pid));
+        if (!stat.open(QIODevice::ReadOnly))
+            continue;
+        const QByteArray text = stat.readAll();
+        const int open = text.indexOf('(');
+        const int close = text.lastIndexOf(')');
+        if (open < 0 || close <= open)
+            continue;
+        // After ") ": state, ppid, ....
+        const QList<QByteArray> tail = text.mid(close + 1).simplified().split(' ');
+        if (tail.size() < 2)
+            continue;
+        names.insert(pid, text.mid(open + 1, close - open - 1));
+        children[tail.at(1).toLongLong()].append(pid);
+    }
     QList<qint64> pending{QCoreApplication::applicationPid()};
     qint64 found = 0;
     while (!pending.isEmpty()) {
-        const QString base = QStringLiteral("/proc/%1/").arg(pending.takeLast());
-        const QDir tasks(base + QStringLiteral("task"));
-        for (const QString &tid : tasks.entryList(QDir::Dirs | QDir::NoDotAndDotDot)) {
-            QFile children(tasks.filePath(tid + QStringLiteral("/children")));
-            if (!children.open(QIODevice::ReadOnly))
-                continue;
-            for (const QByteArray &child : children.readAll().simplified().split(' ')) {
-                const qint64 pid = child.toLongLong();
-                if (!pid)
-                    continue;
-                QFile comm(QStringLiteral("/proc/%1/comm").arg(pid));
-                if (!comm.open(QIODevice::ReadOnly))
-                    continue;
-                const QByteArray name = comm.readAll().trimmed();
-                if (name == "WPEWebProcess") {
-                    if (found && found != pid)
-                        return 0;
-                    found = pid;
-                } else if (name == "bwrap")
-                    pending.append(pid);
-            }
+        const QList<qint64> kids = children.value(pending.takeLast());
+        for (qint64 child : kids) {
+            const QByteArray name = names.value(child);
+            if (name == "WPEWebProcess") {
+                if (found && found != child)
+                    return 0;
+                found = child;
+            } else if (name == "bwrap")
+                pending.append(child);
         }
     }
     return found;
