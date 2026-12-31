@@ -225,4 +225,22 @@ NavigationSchemeAction classifyNavigationScheme(const QString &uri, bool userIni
     return userInitiated ? NavigationSchemeAction::OpenExternal : NavigationSchemeAction::Ignore;
 }
 
+QByteArray mobileUserAgent()
+{
+    // Linux + Mobile Safari-compatible UA: sites send their light mobile pages,
+    // while avoiding an iPhone token that causes YouTube to serve FairPlay
+    // DRM-only streams on Linux WPEWebKit.
+    return QByteArrayLiteral("Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/605.1.15 "
+                             "(KHTML, like Gecko) Version/18.6 Mobile Safari/605.1.15");
+}
+
+QByteArray desktopUserAgent()
+{
+    // A Safari-compatible Linux user agent string. YouTube treats WPE 2.54's own
+    // Version/60.5, and any ARM Linux machine name, as a TV browser; a
+    // macOS or Chrome string fails its playback attestation.
+    return QByteArrayLiteral("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 "
+                             "(KHTML, like Gecko) Version/18.6 Safari/605.1.15");
+}
+
 } // namespace omaweb
