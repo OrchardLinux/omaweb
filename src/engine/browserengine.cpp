@@ -2,9 +2,9 @@
 
 #include "../core/browsersettings.h"
 #include "../core/devbuild.h"
+#include "../core/runtime.h"
 #include "../core/storagequota.h"
 #include "webkitfilterstore.h"
-#include "waylandsubsurface.h"
 
 #include <QCoreApplication>
 #include <QDir>
@@ -45,9 +45,9 @@ BrowserEngine *BrowserEngine::instance()
     return s_instance;
 }
 
-BrowserEngine::BrowserEngine(const QString &profileSlug, QObject *parent)
-    : QObject(parent)
-    , m_profileSlug(profileSlug)
+BrowserEngine::BrowserEngine(const QString &profileSlug, WaylandDisplay *wayland)
+    : m_profileSlug(profileSlug)
+    , m_wayland(wayland)
     , m_desktopPagesSetting(desktopPagesSetting())
 {
     Q_ASSERT(!s_instance);
@@ -60,12 +60,16 @@ BrowserEngine::~BrowserEngine()
         g_signal_handlers_disconnect_matched(m_webGPUProbe, G_SIGNAL_MATCH_ID, g_signal_lookup("load-changed", WEBKIT_TYPE_WEB_VIEW), 0, nullptr, nullptr, nullptr);
         g_clear_object(&m_webGPUProbe);
     }
+    if (m_display)
+        stopScreenClock(m_display);
     m_filter.reset();
     m_filterStore.reset();
     if (m_context)
         g_object_unref(m_context);
-    if (m_session)
+    if (m_session) {
+        g_signal_handlers_disconnect_by_data(m_session, this);
         g_object_unref(m_session);
+    }
     if (m_display)
         g_object_unref(m_display);
     s_instance = nullptr;
@@ -87,13 +91,6 @@ static const char *desktopUserAgent()
     // macOS or Chrome string fails its playback attestation.
     return "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/605.1.15 "
            "(KHTML, like Gecko) Version/18.6 Safari/605.1.15";
-}
-
-static qint64 physicalMemory()
-{
-    const long pages = sysconf(_SC_PHYS_PAGES);
-    const long pageSize = sysconf(_SC_PAGE_SIZE);
-    return pages > 0 && pageSize > 0 ? qint64(pages) * pageSize : 0;
 }
 
 QStringList BrowserEngine::missingMediaPackages(bool recheck)
@@ -264,7 +261,7 @@ void BrowserEngine::finishWebGPUProbe(std::optional<bool> answer)
         return;
     // Dropped from the event loop: this may run inside one of its callbacks.
     // Its page process ends with it.
-    QMetaObject::invokeMethod(this, [view = std::exchange(m_webGPUProbe, nullptr)] {
+    QMetaObject::invokeMethod(qApp, [view = std::exchange(m_webGPUProbe, nullptr)] {
         g_signal_handlers_disconnect_matched(view, G_SIGNAL_MATCH_ID, g_signal_lookup("load-changed", WEBKIT_TYPE_WEB_VIEW), 0, nullptr, nullptr, nullptr);
         g_object_unref(view);
     }, Qt::QueuedConnection);
@@ -302,38 +299,6 @@ bool BrowserEngine::setWebGPU(bool enabled)
     return true;
 }
 
-bool BrowserEngine::lowMemoryDevice()
-{
-    const qint64 bytes = physicalMemory();
-    return bytes > 0 && bytes <= (qint64(2) << 30);
-}
-
-// Before Qt opens its own GL context and before a resident session can
-// spawn a WebKit process. Explicit driver and WebKit settings win.
-void BrowserEngine::configureGraphicsEnvironment(bool software)
-{
-    // Zink builds that know ZINK_IDLE_TRIM release idle buffer memory;
-    // other drivers ignore it.
-    if (!qEnvironmentVariableIsSet("ZINK_IDLE_TRIM") && OMAWEB_DEV_SWITCH("OMAWEB_ZINK_IDLE_TRIM") != "0")
-        qputenv("ZINK_IDLE_TRIM", "1");
-    // No multisampled Skia surfaces with at most 2 GiB.
-    if (!qEnvironmentVariableIsSet("WEBKIT_SKIA_MSAA_SAMPLE_COUNT")) {
-        const auto samples = OMAWEB_DEV_SWITCH("OMAWEB_SKIA_MSAA");
-        if (samples == "4" || samples == "0")
-            qputenv("WEBKIT_SKIA_MSAA_SAMPLE_COUNT", samples);
-        else if (samples.isEmpty() && lowMemoryDevice())
-            qputenv("WEBKIT_SKIA_MSAA_SAMPLE_COUNT", "0");
-    }
-    // One or two cores: no Skia display lists and one GPU painting thread.
-    const long cores = sysconf(_SC_NPROCESSORS_ONLN);
-    if (cores > 0 && cores <= 2 && !qEnvironmentVariableIsSet("WEBKIT_SKIA_ENABLE_DDL")
-        && OMAWEB_DEV_SWITCH("OMAWEB_SKIA_DDL_AUTO") != "1")
-        qputenv("WEBKIT_SKIA_ENABLE_DDL", "0");
-    if (!software && cores > 0 && cores <= 2 && !qEnvironmentVariableIsSet("WEBKIT_SKIA_GPU_PAINTING_THREADS")
-        && OMAWEB_DEV_SWITCH("OMAWEB_SKIA_THREADS_AUTO") != "1")
-        qputenv("WEBKIT_SKIA_GPU_PAINTING_THREADS", "1");
-}
-
 static WebKitMemoryPressureSettings *pressureSettings(unsigned limitMiB, double conservative, double strict, double interval)
 {
     auto *settings = webkit_memory_pressure_settings_new();
@@ -356,12 +321,6 @@ QString BrowserEngine::dataDir()
 WebKitUserContentFilter *BrowserEngine::compiledFilter() const
 {
     return m_filterStore ? m_filterStore->filter() : nullptr;
-}
-
-bool BrowserEngine::enableWaylandSubsurfaces()
-{
-    m_wayland = WaylandDisplay::probe();
-    return bool(m_wayland);
 }
 
 bool BrowserEngine::ensureDisplay(QQuickWindow *window, QString *error)
@@ -409,18 +368,13 @@ bool BrowserEngine::ensureDisplay(QQuickWindow *window, QString *error)
     }
 
     QString displayError;
-    m_display = createDisplay(wanted, eglDisplay, m_wayland.get(), &displayError);
+    m_display = createDisplay(wanted, eglDisplay, m_wayland, &displayError);
     if (!m_display) {
         if (error)
             *error = displayError;
         return false;
     }
     m_mode = wanted;
-    // WebKit takes the DRM device for its page processes from the primary
-    // display, which is the first display created (WPEDisplay.cpp).
-    if (wpe_display_get_primary() != m_display)
-        qWarning("omaweb: another WPE display became primary; GPU frames may not work");
-
     prepare();
     return true;
 }
@@ -503,20 +457,27 @@ void BrowserEngine::prepare()
     QDir().mkpath(cache);
     bool explicitLimit = false;
     const unsigned limit = OMAWEB_DEV_SWITCH("OMAWEB_MEM_LIMIT_MB").toUInt(&explicitLimit);
-    if (explicitLimit ? limit > 0 : lowMemoryDevice()) {
-        const qint64 bytes = physicalMemory();
-        const bool small = bytes > 0 && bytes <= (qint64(1) << 30);
+    const auto &policy = devicePolicy();
+    if (explicitLimit ? limit > 0 : policy.lowMemory) {
         const double overridePoll = OMAWEB_DEV_SWITCH("OMAWEB_MEM_POLL_SECONDS").toDouble();
-        const double poll = qIsFinite(overridePoll) && overridePoll > 0 ? overridePoll : 10.0;
-        auto *netMem = pressureSettings(small ? 64 : 96, 0.60, 0.80, poll);
-        webkit_network_session_set_memory_pressure_settings(netMem);
-        webkit_memory_pressure_settings_free(netMem);
-        auto *webMem = pressureSettings(explicitLimit ? limit : (small ? 384 : 768), 0.70, 0.88, poll);
+        const double poll = qIsFinite(overridePoll) && overridePoll > 0 ? overridePoll : policy.pollSeconds();
+        // The network process setting is global, before the first session.
+        static bool configured = false;
+        if (!configured) {
+            auto *netMem = pressureSettings(policy.networkLimitMiB(), 0.60, 0.80, poll);
+            webkit_network_session_set_memory_pressure_settings(netMem);
+            webkit_memory_pressure_settings_free(netMem);
+            configured = true;
+        }
+        auto *webMem = pressureSettings(explicitLimit ? limit : policy.webLimitMiB(), 0.70, 0.88, poll);
         m_context = WEBKIT_WEB_CONTEXT(g_object_new(WEBKIT_TYPE_WEB_CONTEXT, "memory-pressure-settings", webMem, nullptr));
         webkit_memory_pressure_settings_free(webMem);
     } else
         m_context = webkit_web_context_new();
     m_session = createNetworkSession(data, cache, !m_profileSlug.isEmpty());
+    g_signal_connect(m_session, "download-started", G_CALLBACK(+[](WebKitNetworkSession *, WebKitDownload *download, BrowserEngine *engine) {
+        engine->watchDownload(download);
+    }), this);
     // Sites stay logged in across launches, like every other browser.
     if (OMAWEB_DEV_SWITCH("OMAWEB_EPHEMERAL_COOKIES") != "1") {
         webkit_cookie_manager_set_persistent_storage(webkit_network_session_get_cookie_manager(m_session),
@@ -586,6 +547,30 @@ void BrowserEngine::seedCookies(WebKitCookieManager *manager, const QString &pat
     }
 }
 #endif
+
+WebKitDownload *BrowserEngine::download(const QByteArray &uri)
+{
+    auto *download = webkit_network_session_download_uri(m_session, uri.constData());
+    watchDownload(download);
+    return download;
+}
+
+void BrowserEngine::watchDownload(WebKitDownload *download)
+{
+    // Track the whole session, including clipboard copies and direct saves
+    // that can precede download-started. The UI only shows the newest one.
+    if (g_object_get_data(G_OBJECT(download), "omaweb-tracked"))
+        return;
+    g_object_set_data(G_OBJECT(download), "omaweb-tracked", GINT_TO_POINTER(1));
+    g_signal_connect_data(download, "finished", G_CALLBACK(+[](WebKitDownload *, QPointer<BrowserEngine> *owner) {
+        if (*owner && !--(*owner)->m_downloads)
+            Q_EMIT (*owner)->downloadsChanged();
+    }), new QPointer<BrowserEngine>(this), +[](gpointer data, GClosure *) {
+        delete static_cast<QPointer<BrowserEngine> *>(data);
+    }, GConnectFlags(0));
+    if (++m_downloads == 1)
+        Q_EMIT downloadsChanged();
+}
 
 void BrowserEngine::startFilter(const QString &cache)
 {

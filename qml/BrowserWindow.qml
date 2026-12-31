@@ -42,6 +42,7 @@ Window {
 
     Connections {
         target: webPage
+        enabled: window.phone
         function onDragged(direction) { window.collapsed = direction > 0 }
         function onLoadingChanged() { if (webPage.loading) window.collapsed = false }
     }

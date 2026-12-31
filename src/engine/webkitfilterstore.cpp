@@ -7,13 +7,12 @@ namespace omaweb {
 namespace {
 
 struct LoadCall {
-    WebKitFilterStore *self;
-    WebKitUserContentFilter **slot;
+    QPointer<WebKitFilterStore> self;
     std::function<void(bool)> done;
 };
 
 struct CompileCall {
-    WebKitUserContentFilter **slot;
+    QPointer<WebKitFilterStore> self;
     std::function<void(bool, const QString &)> done;
 };
 
@@ -39,11 +38,10 @@ WebKitFilterStore::~WebKitFilterStore()
     g_object_unref(m_store);
 }
 
-// The store lives as long as the browser (BrowserEngine owns it), so the
-// callbacks can keep a pointer to the filter slot.
+// A resident trim may destroy the store before a GLib completion runs.
 void WebKitFilterStore::load(const QString &identifier, std::function<void(bool ok)> done)
 {
-    auto *call = new LoadCall{this, &m_filter, std::move(done)};
+    auto *call = new LoadCall{this, std::move(done)};
     webkit_user_content_filter_store_load(m_store, identifier.toUtf8().constData(), nullptr,
         [](GObject *source, GAsyncResult *result, gpointer data) {
             std::unique_ptr<LoadCall> call(static_cast<LoadCall *>(data));
@@ -51,8 +49,13 @@ void WebKitFilterStore::load(const QString &identifier, std::function<void(bool 
             WebKitUserContentFilter *filter = webkit_user_content_filter_store_load_finish(
                 WEBKIT_USER_CONTENT_FILTER_STORE(source), result, &error);
             g_clear_error(&error);
+            if (!call->self) {
+                if (filter)
+                    webkit_user_content_filter_unref(filter);
+                return;
+            }
             if (filter)
-                keep(call->slot, filter);
+                keep(&call->self->m_filter, filter);
             call->done(filter != nullptr);
         },
         call);
@@ -61,7 +64,7 @@ void WebKitFilterStore::load(const QString &identifier, std::function<void(bool 
 void WebKitFilterStore::compile(const QString &identifier, const QString &path,
                                 std::function<void(bool ok, const QString &error)> done)
 {
-    auto *call = new CompileCall{&m_filter, std::move(done)};
+    auto *call = new CompileCall{this, std::move(done)};
     GFile *file = g_file_new_for_path(QFile::encodeName(path).constData());
     webkit_user_content_filter_store_save_from_file(m_store, identifier.toUtf8().constData(), file, nullptr,
         [](GObject *source, GAsyncResult *result, gpointer data) {
@@ -71,8 +74,13 @@ void WebKitFilterStore::compile(const QString &identifier, const QString &path,
                 WEBKIT_USER_CONTENT_FILTER_STORE(source), result, &error);
             const QString message = error ? QString::fromUtf8(error->message) : QString();
             g_clear_error(&error);
+            if (!call->self) {
+                if (filter)
+                    webkit_user_content_filter_unref(filter);
+                return;
+            }
             if (filter)
-                keep(call->slot, filter);
+                keep(&call->self->m_filter, filter);
             call->done(filter != nullptr, message);
         },
         call);

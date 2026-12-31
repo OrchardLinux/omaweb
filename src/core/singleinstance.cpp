@@ -238,6 +238,7 @@ void SingleInstance::onNewConnection()
                 if (!socket || socket->state() != QLocalSocket::ConnectedState)
                     return;
                 socket->write(encodeLine({{QStringLiteral("exit"), reply.exitCode}, {QStringLiteral("out"), reply.output}}));
+                socket->flush(); // An accepted open can start WebKit before the next event loop turn.
                 socket->disconnectFromServer();
             });
         });

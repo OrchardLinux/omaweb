@@ -46,8 +46,12 @@ public:
     ScreenClock(WPEScreenSyncObserver *observer, int milliHz)
         : observer(observer), period(1000000000000LL / milliHz), worker([this] { run(); }) {}
 
-    ~ScreenClock()
+    ~ScreenClock() { stop(); }
+
+    void stop()
     {
+        if (!worker.joinable())
+            return;
         {
             std::lock_guard lock(mutex);
             stopping = true;
@@ -61,6 +65,18 @@ public:
         std::lock_guard lock(mutex);
         active = value;
         tick = false;
+        deadline = Clock::now() + period;
+        changed.notify_one();
+    }
+
+    void setVisible(bool value)
+    {
+        std::lock_guard lock(mutex);
+        if (visible == value)
+            return;
+        visible = value;
+        tick = false;
+        lastFrame.reset();
         deadline = Clock::now() + period;
         changed.notify_one();
     }
@@ -104,7 +120,7 @@ private:
     {
         std::unique_lock lock(mutex);
         while (!stopping) {
-            if (!active) {
+            if (!active || !visible) {
                 changed.wait(lock);
                 continue;
             }
@@ -139,6 +155,7 @@ private:
     std::map<const void *, Clock::time_point> pending;
     bool stopping = false;
     bool active = false;
+    bool visible = true;
     bool tick = false;
     std::thread worker;
 };
@@ -212,10 +229,9 @@ static OmawebScreen *createScreen(const QScreen &output)
 struct OmawebDisplay {
     WPEDisplay parent_instance;
     RenderMode mode;
-    EGLDisplay eglDisplay;
     WPEDRMDevice *drmDevice;
     char *drmProblem;
-    WPEBufferFormats *waylandFormats;
+    WPEBufferFormats *formats;
     gboolean explicitSync;
     OmawebScreen *screen;
     WPEBufferFormats *opaqueFormats;
@@ -287,7 +303,7 @@ static ViewSink *sinkForContext(WPEInputMethodContext *context)
 
 // --- display ---------------------------------------------------------------
 
-static bool lookUpDrmDevice(OmawebDisplay *self)
+static bool lookUpDrmDevice(OmawebDisplay *self, EGLDisplay eglDisplay)
 {
     auto fail = [self](const char *why) {
         g_free(self->drmProblem);
@@ -304,7 +320,7 @@ static bool lookUpDrmDevice(OmawebDisplay *self)
         return fail("EGL device query functions are missing");
 
     EGLAttrib device = 0;
-    if (!queryDisplayAttrib(self->eglDisplay, EGL_DEVICE_EXT, &device) || !device)
+    if (!queryDisplayAttrib(eglDisplay, EGL_DEVICE_EXT, &device) || !device)
         return fail("Qt's EGL display has no EGL device");
     auto eglDevice = reinterpret_cast<EGLDeviceEXT>(device);
 
@@ -322,19 +338,38 @@ static bool lookUpDrmDevice(OmawebDisplay *self)
     return self->drmDevice != nullptr;
 }
 
-static gboolean omawebDisplayConnect(WPEDisplay *display, GError **error)
+// WPEDisplay 2.54 caches a successful get_egl_display and terminates it
+// in dispose. QtWayland owns this display across window/context recreation.
+// Give WPE the same rendering formats and modifiers directly instead.
+static WPEBufferFormats *eglFormats(EGLDisplay display, WPEDRMDevice *device)
 {
-    auto *self = OMAWEB_DISPLAY(display);
-    if (self->mode != RenderMode::OpenGL)
-        return TRUE;
-    if (self->eglDisplay == EGL_NO_DISPLAY) {
-        g_set_error_literal(error, WPE_DISPLAY_ERROR, WPE_DISPLAY_ERROR_CONNECTION_FAILED, "Qt has no EGL display");
-        return FALSE;
+    const auto extensions = QByteArray(eglQueryString(display, EGL_EXTENSIONS)).split(' ');
+    if (!extensions.contains("EGL_EXT_image_dma_buf_import_modifiers"))
+        return nullptr;
+    const auto formats = reinterpret_cast<PFNEGLQUERYDMABUFFORMATSEXTPROC>(eglGetProcAddress("eglQueryDmaBufFormatsEXT"));
+    const auto modifiers = reinterpret_cast<PFNEGLQUERYDMABUFMODIFIERSEXTPROC>(eglGetProcAddress("eglQueryDmaBufModifiersEXT"));
+    EGLint count = 0;
+    if (!formats || !formats(display, 0, nullptr, &count) || count <= 0)
+        return nullptr;
+    QList<EGLint> codes(count);
+    if (!formats(display, count, codes.data(), &count))
+        return nullptr;
+
+    auto *builder = wpe_buffer_formats_builder_new(device);
+    wpe_buffer_formats_builder_append_group(builder, nullptr, WPE_BUFFER_FORMAT_USAGE_RENDERING);
+    for (int i = 0; i < count; ++i) {
+        EGLint n = 0;
+        if (modifiers && modifiers(display, codes[i], 0, nullptr, nullptr, &n) && n > 0) {
+            QList<EGLuint64KHR> mods(n);
+            if (modifiers(display, codes[i], n, mods.data(), nullptr, &n) && n > 0) {
+                for (int j = 0; j < n; ++j)
+                    wpe_buffer_formats_builder_append_format(builder, codes[i], mods[j]);
+                continue;
+            }
+        }
+        wpe_buffer_formats_builder_append_format(builder, codes[i], DRM_FORMAT_MOD_INVALID);
     }
-    // Without a DRM device WebKit falls back to shared memory; the view
-    // reports that mixed case instead of failing here.
-    lookUpDrmDevice(self);
-    return TRUE;
+    return wpe_buffer_formats_builder_end(builder);
 }
 
 static WPEToplevel *newToplevel(WPEDisplay *display)
@@ -354,16 +389,6 @@ static WPEView *omawebDisplayCreateView(WPEDisplay *display)
 static WPEToplevel *omawebDisplayCreateToplevel(WPEDisplay *display, guint)
 {
     return newToplevel(display);
-}
-
-static gpointer omawebDisplayGetEGLDisplay(WPEDisplay *display, GError **error)
-{
-    auto *self = OMAWEB_DISPLAY(display);
-    if (self->mode == RenderMode::Software || self->eglDisplay == EGL_NO_DISPLAY) {
-        g_set_error_literal(error, WPE_DISPLAY_ERROR, WPE_DISPLAY_ERROR_NOT_SUPPORTED, "Omaweb has no UI EGL display");
-        return nullptr;
-    }
-    return self->eglDisplay;
 }
 
 static WPEDRMDevice *omawebDisplayGetDRMDevice(WPEDisplay *display)
@@ -396,7 +421,7 @@ const FenceFunctions &fences()
 }
 }
 
-static gboolean supportsExplicitSync(OmawebDisplay *self, omaweb::WaylandDisplay *wayland)
+static gboolean supportsExplicitSync(OmawebDisplay *self, omaweb::WaylandDisplay *wayland, EGLDisplay eglDisplay)
 {
     // A wl_buffer.release covers compositor reads. Without an explicit-sync
     // Wayland protocol WPE monitors the producer fence before render_buffer.
@@ -406,7 +431,7 @@ static gboolean supportsExplicitSync(OmawebDisplay *self, omaweb::WaylandDisplay
         return wayland && wayland->hasExplicitSync();
     if (self->mode != RenderMode::OpenGL)
         return FALSE;
-    const auto extensions = QByteArray(eglQueryString(self->eglDisplay, EGL_EXTENSIONS)).split(' ');
+    const auto extensions = QByteArray(eglQueryString(eglDisplay, EGL_EXTENSIONS)).split(' ');
     return extensions.contains("EGL_ANDROID_native_fence_sync") && extensions.contains("EGL_KHR_wait_sync")
         && fences().create && fences().wait && fences().destroy;
 }
@@ -414,6 +439,58 @@ static gboolean supportsExplicitSync(OmawebDisplay *self, omaweb::WaylandDisplay
 static gboolean omawebDisplayUseExplicitSync(WPEDisplay *display)
 {
     return OMAWEB_DISPLAY(display)->explicitSync;
+}
+
+// WPE's importer requires handing the display to WPEDisplay. Bind the
+// planes on Qt's current render thread instead. The texture keeps the
+// storage alive after eglDestroyImageKHR, including across cache hits.
+bool omaweb::bindDmaBuf(WPEBufferDMABuf *buffer, QString *problem)
+{
+    using ImageTarget = void (*)(unsigned, EGLImageKHR);
+    static const auto create = reinterpret_cast<PFNEGLCREATEIMAGEKHRPROC>(eglGetProcAddress("eglCreateImageKHR"));
+    static const auto destroy = reinterpret_cast<PFNEGLDESTROYIMAGEKHRPROC>(eglGetProcAddress("eglDestroyImageKHR"));
+    static const auto bind = reinterpret_cast<ImageTarget>(eglGetProcAddress("glEGLImageTargetTexture2DOES"));
+    const EGLDisplay display = eglGetCurrentDisplay();
+    const auto planes = wpe_buffer_dma_buf_get_n_planes(buffer);
+    if (!display || !create || !destroy || !bind || !planes || planes > 4) {
+        *problem = QStringLiteral("cannot import DMA-BUF into the current EGL context");
+        return false;
+    }
+
+    const auto modifier = wpe_buffer_dma_buf_get_modifier(buffer);
+    const bool useModifier = modifier != DRM_FORMAT_MOD_INVALID
+        && QByteArray(eglQueryString(display, EGL_EXTENSIONS)).split(' ').contains("EGL_EXT_image_dma_buf_import_modifiers");
+    EGLint attrs[6 + 4 * 10 + 1] = {
+        EGL_WIDTH, wpe_buffer_get_width(WPE_BUFFER(buffer)),
+        EGL_HEIGHT, wpe_buffer_get_height(WPE_BUFFER(buffer)),
+        EGL_LINUX_DRM_FOURCC_EXT, EGLint(wpe_buffer_dma_buf_get_format(buffer))
+    };
+    EGLint *next = attrs + 6;
+    for (guint i = 0; i < planes; ++i) {
+        // Plane 3 was added with the modifiers extension and is non-contiguous.
+        const EGLint fd = i == 3 ? EGL_DMA_BUF_PLANE3_FD_EXT : EGL_DMA_BUF_PLANE0_FD_EXT + 3 * i;
+        *next++ = fd;
+        *next++ = wpe_buffer_dma_buf_get_fd(buffer, i);
+        *next++ = fd + 1;
+        *next++ = EGLint(wpe_buffer_dma_buf_get_offset(buffer, i));
+        *next++ = fd + 2;
+        *next++ = EGLint(wpe_buffer_dma_buf_get_stride(buffer, i));
+        if (useModifier) {
+            *next++ = EGL_DMA_BUF_PLANE0_MODIFIER_LO_EXT + 2 * i;
+            *next++ = EGLint(modifier);
+            *next++ = EGL_DMA_BUF_PLANE0_MODIFIER_HI_EXT + 2 * i;
+            *next++ = EGLint(modifier >> 32);
+        }
+    }
+    *next = EGL_NONE;
+    auto image = create(display, EGL_NO_CONTEXT, EGL_LINUX_DMA_BUF_EXT, nullptr, attrs);
+    if (image == EGL_NO_IMAGE_KHR) {
+        *problem = QStringLiteral("DMA-BUF import failed (EGL 0x%1)").arg(eglGetError(), 0, 16);
+        return false;
+    }
+    bind(GL_TEXTURE_2D, image);
+    destroy(display, image);
+    return true;
 }
 
 bool omaweb::waitForRenderingFence(WPEBuffer *buffer, bool allowEglWait)
@@ -481,7 +558,7 @@ static void omawebDisplayFinalize(GObject *object)
         wpe_drm_device_unref(self->drmDevice);
     g_clear_object(&self->screen);
     g_clear_object(&self->opaqueFormats);
-    g_clear_object(&self->waylandFormats);
+    g_clear_object(&self->formats);
     g_clear_object(&self->clipboard);
     g_free(self->drmProblem);
     G_OBJECT_CLASS(omaweb_display_parent_class)->finalize(object);
@@ -490,7 +567,6 @@ static void omawebDisplayFinalize(GObject *object)
 static void omaweb_display_init(OmawebDisplay *self)
 {
     self->mode = RenderMode::Software;
-    self->eglDisplay = EGL_NO_DISPLAY;
     self->drmDevice = nullptr;
     self->drmProblem = nullptr;
 }
@@ -499,12 +575,11 @@ static void omaweb_display_class_init(OmawebDisplayClass *klass)
 {
     G_OBJECT_CLASS(klass)->finalize = omawebDisplayFinalize;
     auto *displayClass = WPE_DISPLAY_CLASS(klass);
-    displayClass->connect = omawebDisplayConnect;
+    displayClass->connect = [](WPEDisplay *, GError **) -> gboolean { return TRUE; };
     displayClass->create_view = omawebDisplayCreateView;
     displayClass->create_toplevel = omawebDisplayCreateToplevel;
-    displayClass->get_egl_display = omawebDisplayGetEGLDisplay;
     displayClass->get_preferred_buffer_formats = [](WPEDisplay *display) -> WPEBufferFormats * {
-        auto *formats = OMAWEB_DISPLAY(display)->waylandFormats;
+        auto *formats = OMAWEB_DISPLAY(display)->formats;
         return formats ? WPE_BUFFER_FORMATS(g_object_ref(formats)) : nullptr;
     };
     displayClass->get_n_screens = [](WPEDisplay *display) -> guint { return OMAWEB_DISPLAY(display)->screen ? 1 : 0; };
@@ -520,7 +595,6 @@ static void omaweb_display_class_init(OmawebDisplayClass *klass)
             self->clipboard = omaweb::createClipboard(display);
         return self->clipboard;
     };
-    // Without Wayland advertisements WPE falls back to querying the EGL display.
 }
 
 // --- toplevel --------------------------------------------------------------
@@ -744,14 +818,22 @@ namespace omaweb {
 
 WPEDisplay *createDisplay(RenderMode mode, void *eglDisplay, WaylandDisplay *wayland, QString *error)
 {
+    if (mode == RenderMode::OpenGL && !eglDisplay) {
+        if (error)
+            *error = QStringLiteral("Qt has no EGL display");
+        return nullptr;
+    }
     auto *self = OMAWEB_DISPLAY(g_object_new(omaweb_display_get_type(), nullptr));
     self->mode = mode;
-    if (wayland) {
+    if (mode == RenderMode::OpenGL) {
+        // Without a DRM render node WebKit falls back to shared memory.
+        if (lookUpDrmDevice(self, eglDisplay))
+            self->formats = eglFormats(eglDisplay, self->drmDevice);
+    } else if (wayland) {
         self->drmDevice = wpe_drm_device_ref(wayland->device);
-        self->waylandFormats = WPE_BUFFER_FORMATS(g_object_ref(wayland->formats));
+        self->formats = WPE_BUFFER_FORMATS(g_object_ref(wayland->formats));
     }
-    self->eglDisplay = mode == RenderMode::OpenGL && eglDisplay ? static_cast<EGLDisplay>(eglDisplay) : EGL_NO_DISPLAY;
-    self->explicitSync = supportsExplicitSync(self, wayland);
+    self->explicitSync = supportsExplicitSync(self, wayland, eglDisplay);
     if (mode == RenderMode::WaylandSubsurface && OMAWEB_DEV_SWITCH("OMAWEB_WPE_SCREEN") != "0") {
         if (auto *output = QGuiApplication::primaryScreen())
             self->screen = createScreen(*output);
@@ -764,11 +846,27 @@ WPEDisplay *createDisplay(RenderMode mode, void *eglDisplay, WaylandDisplay *way
         g_object_unref(self);
         return nullptr;
     }
+    // A late compositor release can still hold the previous display via
+    // its WPEView. WebKit looks up the primary's DRM node at process launch.
+    if (wpe_display_get_primary() != WPE_DISPLAY(self))
+        wpe_display_set_primary(WPE_DISPLAY(self));
     // The input devices decide what the page sees in CSS (pointer: coarse
     // with a touchscreen) and whether touch events are on.
     wpe_display_set_available_input_devices(WPE_DISPLAY(self),
         static_cast<WPEAvailableInputDevices>(WPE_AVAILABLE_INPUT_DEVICE_TOUCHSCREEN | WPE_AVAILABLE_INPUT_DEVICE_KEYBOARD | WPE_AVAILABLE_INPUT_DEVICE_MOUSE));
     return WPE_DISPLAY(self);
+}
+
+void setScreenVisible(WPEDisplay *display, bool visible)
+{
+    if (auto *screen = OMAWEB_DISPLAY(display)->screen)
+        screen->observer->clock->setVisible(visible);
+}
+
+void stopScreenClock(WPEDisplay *display)
+{
+    if (auto *screen = OMAWEB_DISPLAY(display)->screen)
+        screen->observer->clock->stop();
 }
 
 void screenFrameRequested(WPEDisplay *display, const void *view)

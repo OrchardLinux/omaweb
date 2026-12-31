@@ -31,11 +31,13 @@ add_library(omaweb_core STATIC
     src/core/filtercache.cpp src/core/filtercache.h
     src/core/options.cpp src/core/options.h
     src/core/pagehelpers.cpp src/core/pagehelpers.h
+    src/core/runtime.cpp src/core/runtime.h
     src/core/residentpolicy.cpp src/core/residentpolicy.h
     src/core/singleinstance.cpp src/core/singleinstance.h
     src/core/siteprefs.cpp src/core/siteprefs.h
     src/core/storagequota.cpp src/core/storagequota.h
 )
+set_target_properties(omaweb_core PROPERTIES POSITION_INDEPENDENT_CODE ON)
 target_include_directories(omaweb_core PUBLIC src)
 target_link_libraries(omaweb_core PUBLIC Qt6::Core Qt6::Network)
 # 64-bit file offsets, sizes and inode numbers on 32-bit ARM too: the storage
@@ -58,9 +60,15 @@ if(OMAWEB_BUILD_APP)
         pkg_check_modules(SOUP REQUIRED IMPORTED_TARGET libsoup-3.0)
     endif()
 
-    qt_add_executable(omaweb
+    # Keep WebKit and Qt Quick out of the listener's DT_NEEDED list.
+    qt_add_executable(omaweb src/main.cpp src/browser.h)
+    target_link_libraries(omaweb PRIVATE omaweb_core Qt6::Gui)
+    file(RELATIVE_PATH ui_dir "${CMAKE_INSTALL_FULL_BINDIR}" "${CMAKE_INSTALL_FULL_LIBDIR}/omaweb")
+    target_compile_definitions(omaweb PRIVATE OMAWEB_VERSION="${PROJECT_VERSION}" OMAWEB_UI_DIR="${ui_dir}")
+
+    qt_add_library(omaweb_ui SHARED
         src/engine/waylandsubsurface.h
-        src/main.cpp
+        src/browser.h
         src/app.cpp src/app.h
         src/engine/browserengine.cpp src/engine/browserengine.h
         src/engine/webkitfilterstore.cpp src/engine/webkitfilterstore.h
@@ -77,8 +85,8 @@ if(OMAWEB_BUILD_APP)
         pkg_check_modules(WAYLAND_PROTOCOLS REQUIRED wayland-protocols>=1.34)
         pkg_get_variable(protocols_dir wayland-protocols pkgdatadir)
         find_program(WAYLAND_SCANNER wayland-scanner REQUIRED)
-        target_sources(omaweb PRIVATE src/engine/waylandsubsurface.cpp)
-        target_link_libraries(omaweb PRIVATE Qt6::WaylandClientPrivate PkgConfig::WAYLAND)
+        target_sources(omaweb_ui PRIVATE src/engine/waylandsubsurface.cpp)
+        target_link_libraries(omaweb_ui PRIVATE Qt6::WaylandClientPrivate PkgConfig::WAYLAND)
         function(wayland_protocol name xml)
             set(header "${CMAKE_CURRENT_BINARY_DIR}/${name}-client-protocol.h")
             set(code "${CMAKE_CURRENT_BINARY_DIR}/${name}-protocol.c")
@@ -86,16 +94,21 @@ if(OMAWEB_BUILD_APP)
                 COMMAND "${WAYLAND_SCANNER}" client-header "${xml}" "${header}"
                 COMMAND "${WAYLAND_SCANNER}" private-code "${xml}" "${code}"
                 DEPENDS "${xml}" VERBATIM)
-            target_sources(omaweb PRIVATE "${header}" "${code}")
+            target_sources(omaweb_ui PRIVATE "${header}" "${code}")
         endfunction()
         wayland_protocol(linux-dmabuf "${protocols_dir}/unstable/linux-dmabuf/linux-dmabuf-unstable-v1.xml")
         wayland_protocol(linux-drm-syncobj "${protocols_dir}/staging/linux-drm-syncobj/linux-drm-syncobj-v1.xml")
         wayland_protocol(viewporter "${protocols_dir}/stable/viewporter/viewporter.xml")
     else()
         # Qt textures only; the probe finds no subsurface support.
-        target_sources(omaweb PRIVATE src/engine/waylandsubsurface_off.cpp)
+        target_sources(omaweb_ui PRIVATE src/engine/waylandsubsurface_off.cpp)
     endif()
-    qt_add_qml_module(omaweb
+    if(Qt6_VERSION VERSION_GREATER_EQUAL 6.8)
+        qt_policy(SET QTP0004 NEW)
+    endif()
+    qt_add_qml_module(omaweb_ui
+        NO_PLUGIN
+        OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/Omaweb"
         URI Omaweb
         VERSION 1.0
         QML_FILES
@@ -117,18 +130,19 @@ if(OMAWEB_BUILD_APP)
             qml/Popups.qml
             qml/T.qml
     )
-    qt_add_resources(omaweb "icons" PREFIX "/" FILES data/lucide.svg)
-    target_include_directories(omaweb PRIVATE src src/engine "${CMAKE_CURRENT_BINARY_DIR}")
-    target_compile_definitions(omaweb PRIVATE
-        OMAWEB_VERSION="${PROJECT_VERSION}"
+    qt_add_resources(omaweb_ui "icons" PREFIX "/" FILES data/lucide.svg)
+    target_include_directories(omaweb_ui PRIVATE src src/engine "${CMAKE_CURRENT_BINARY_DIR}")
+    target_compile_definitions(omaweb_ui PRIVATE
         OMAWEB_DATADIR="${CMAKE_INSTALL_FULL_DATADIR}/omaweb"
         OMAWEB_GST_PLUGIN_DIR="${CMAKE_INSTALL_FULL_LIBDIR}/gstreamer-1.0"
         OMAWEB_LIBDIR="${CMAKE_INSTALL_FULL_LIBDIR}")
-    target_link_libraries(omaweb PRIVATE omaweb_core Qt6::Gui Qt6::Quick Qt6::DBus Qt6::Svg PkgConfig::WPE)
+    target_link_libraries(omaweb_ui PRIVATE omaweb_core Qt6::Gui Qt6::Quick Qt6::DBus Qt6::Svg PkgConfig::WPE)
     if(OMAWEB_DEVELOPER_BUILD)
-        target_link_libraries(omaweb PRIVATE PkgConfig::SOUP)
+        target_link_libraries(omaweb_ui PRIVATE PkgConfig::SOUP)
     endif()
 
+    add_dependencies(omaweb omaweb_ui)
+    install(TARGETS omaweb_ui LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/omaweb)
     install(TARGETS omaweb RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
     install(FILES data/rules.json data/rules.version data/README.md
         DESTINATION ${CMAKE_INSTALL_DATADIR}/omaweb)
@@ -143,7 +157,7 @@ endif()
 if(OMAWEB_BUILD_TESTS)
     enable_testing()
     find_package(Qt6 6.5 REQUIRED COMPONENTS Test)
-    foreach(name address pagehelpers siteprefs filtercache options residentpolicy singleinstance rules storagequota)
+    foreach(name address pagehelpers siteprefs filtercache options residentpolicy runtime singleinstance rules storagequota)
         qt_add_executable(tst_${name} tests/tst_${name}.cpp)
         target_link_libraries(tst_${name} PRIVATE omaweb_core Qt6::Test)
         target_compile_definitions(tst_${name} PRIVATE OMAWEB_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}")
@@ -151,6 +165,16 @@ if(OMAWEB_BUILD_TESTS)
         set_tests_properties(${name} PROPERTIES TIMEOUT 60 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
     endforeach()
     if(OMAWEB_BUILD_APP)
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            qt_add_executable(tst_display tests/tst_display.cpp)
+            target_link_libraries(tst_display PRIVATE omaweb_ui omaweb_core Qt6::Test Qt6::Gui PkgConfig::WPE)
+            add_test(NAME display COMMAND tst_display)
+            set_tests_properties(display PROPERTIES TIMEOUT 60 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+            add_test(NAME daemon COMMAND bash "${CMAKE_CURRENT_SOURCE_DIR}/tests/tst_daemon.sh"
+                ${CMAKE_CROSSCOMPILING_EMULATOR} $<TARGET_FILE:omaweb>)
+            set_tests_properties(daemon PROPERTIES TIMEOUT 30 ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+        endif()
         # The QML text field, driven with keys and taps (Qt Quick Test).
         find_package(Qt6 6.5 REQUIRED COMPONENTS QuickTest)
         qt_add_executable(tst_editfield tests/tst_editfield.cpp)

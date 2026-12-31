@@ -1,16 +1,26 @@
 #include "app.h"
 
-#include <utility>
 #include "fileicons.h"
 
 #include "core/address.h"
+#include "core/runtime.h"
 #include "core/siteprefs.h"
 #include "engine/browserengine.h"
 #include "engine/webview.h"
+#include "engine/waylandsubsurface.h"
 
 #include <QGuiApplication>
+#include <QQmlApplicationEngine>
+#include <QIcon>
+#include <QStandardPaths>
+#include <QSurfaceFormat>
+#include <QTimer>
+#ifdef __GLIBC__
+#include <malloc.h>
+#endif
 #include <QQmlComponent>
 #include <QJsonDocument>
+#include <utility>
 
 namespace omaweb {
 
@@ -18,26 +28,124 @@ namespace {
 App *s_app = nullptr;
 }
 
-App::App(QQmlEngine *engine, BrowserEngine *browser, bool controlEnabled, QObject *parent)
-    : QObject(parent)
-    , m_engine(engine)
-    , m_browser(browser)
-    , m_controlEnabled(controlEnabled)
+extern "C" Q_DECL_EXPORT Browser *omawebCreateBrowser(const Options &startup)
 {
-    m_policy.setResident(residentByDefault(configDir()));
-    m_policy.setIdleTrimMs(qint64(idleTrimMinutesByDefault(BrowserEngine::lowMemoryDevice()) * 60000));
-    connect(&m_policy, &ResidentPolicy::trimRequested, this, &App::trimHiddenPages);
+    return new App(startup);
+}
+
+App::App(const Options &startup)
+    : m_profileSlug(startup.appSlug())
+    , m_controlEnabled(startup.enableControl)
+    , m_appMode(startup.appMode)
+    , m_appTitle(startup.title.isEmpty() ? QStringLiteral("Omaweb") : startup.title)
+{
+    s_app = this;
+    configureRenderer();
+    m_policy.setResident(startup.wantsResident() || residentByDefault(configDir()));
+    m_policy.setIdleTrimMs(qint64(startup.idleTrimMinutes.value_or(idleTrimMinutesByDefault(devicePolicy().lowMemory)) * 60000));
+    connect(&m_policy, &ResidentPolicy::trimRequested, this, &App::trimHiddenPages, Qt::QueuedConnection);
     QGuiApplication::setQuitOnLastWindowClosed(!m_policy.resident());
+
+    if (auto *monitor = g_memory_monitor_dup_default()) {
+        g_signal_connect(monitor, "low-memory-warning", G_CALLBACK(+[](GMemoryMonitor *, GMemoryMonitorWarningLevel, App *app) {
+            app->memoryPressure();
+        }), this);
+        connect(this, &QObject::destroyed, [monitor, this] {
+            g_signal_handlers_disconnect_by_data(monitor, this);
+            g_object_unref(monitor);
+        });
+    }
+#ifdef OMAWEB_DEVELOPER_BUILD
+    // Tests (CI's smoke run, a developer build): OMAWEB_SCREENSHOT=FILE saves
+    // the first window OMAWEB_SCREENSHOT_DELAY seconds (default 10) after
+    // start, then quits.
+    if (const QString shot = qEnvironmentVariable("OMAWEB_SCREENSHOT"); !shot.isEmpty()) {
+        // ... and says whether its desktop entry's icon is found (in
+        // hicolor where no icon theme is set, as headless).
+        fprintf(stderr, "omaweb test: icon theme '%s', paths %s\n", qPrintable(QIcon::themeName()),
+            qPrintable(QIcon::themeSearchPaths().join(QLatin1Char(':'))));
+        // Headless there is no desktop platform theme to name the XDG icon
+        // directories; add them as it does.
+        QStringList paths = QIcon::themeSearchPaths();
+        for (const QString &dir : QStandardPaths::standardLocations(QStandardPaths::GenericDataLocation))
+            if (!paths.contains(dir + QLatin1String("/icons")))
+                paths.append(dir + QLatin1String("/icons"));
+        QIcon::setThemeSearchPaths(paths);
+        if (QIcon::themeName().isEmpty())
+            QIcon::setThemeName(QStringLiteral("hicolor"));
+        fprintf(stderr, "omaweb test: icon %s\n",
+            QIcon::fromTheme(QStringLiteral("omarchy-browser")).isNull() ? "missing" : "found");
+        const int delay = qEnvironmentVariableIsSet("OMAWEB_SCREENSHOT_DELAY") ? qEnvironmentVariableIntValue("OMAWEB_SCREENSHOT_DELAY") : 10;
+        QTimer::singleShot(delay * 1000, this, [shot] {
+            int status = 1;
+            for (QWindow *window : QGuiApplication::topLevelWindows()) {
+                auto *quick = qobject_cast<QQuickWindow *>(window);
+                if (quick && quick->isVisible()) {
+                    status = quick->grabWindow().save(shot) ? 0 : 1;
+                    break;
+                }
+            }
+            QCoreApplication::exit(status);
+        });
+    }
+#endif
+}
+
+App::~App()
+{
+    releaseEngine();
+    s_app = nullptr;
+}
+
+// Qt Quick's backend and surface defaults are application-wide. Choose
+// once, before the first window, even if we later drop every scene graph.
+void App::configureRenderer()
+{
+    const bool software = qgetenv("OMAWEB_RENDERER") == "software" || qgetenv("QT_QUICK_BACKEND") == "software";
+    const auto forceSoftwareGL = qgetenv("LIBGL_ALWAYS_SOFTWARE").toLower();
+    const bool cpuGL = forceSoftwareGL == "1" || forceSoftwareGL == "yes" || forceSoftwareGL == "y"
+        || forceSoftwareGL == "true" || forceSoftwareGL == "t";
+    if (!cpuGL && !software && qgetenv("OMAWEB_RENDERER") != "opengl"
+        && OMAWEB_DEV_SWITCH("OMAWEB_WAYLAND_SUBSURFACE") != "0" && OMAWEB_DEV_SWITCH("OMAWEB_SCREENSHOT").isEmpty()
+        && qgetenv("WEBKIT_SKIA_ENABLE_CPU_RENDERING") != "1")
+        m_wayland = WaylandDisplay::probe();
+    if (m_wayland) {
+        QQuickWindow::setDefaultAlphaBuffer(true);
+        qInfo("omaweb: Wayland DMA-BUF subsurfaces with software Qt chrome");
+    }
+    if (!m_wayland && !software && OMAWEB_DEV_SWITCH("OMAWEB_GL_DEPTH_STENCIL") != "1") {
+        // The opaque window clips only axis-aligned rectangles.
+        auto format = QSurfaceFormat::defaultFormat();
+        format.setDepthBufferSize(0);
+        format.setStencilBufferSize(0);
+        format.setAlphaBufferSize(0);
+        format.setSamples(0);
+        QSurfaceFormat::setDefaultFormat(format);
+        // Qt Quick also uses this flag to allocate the RHI swapchain's
+        // depth/stencil renderbuffer and to select its 2D painter order.
+        qputenv("QSG_NO_DEPTH_BUFFER", "1");
+        QQuickWindow::setDefaultAlphaBuffer(false);
+    }
+    // QML's JavaScript runs in the interpreter: no JIT code pages.
+    if (qEnvironmentVariableIsEmpty("QV4_FORCE_INTERPRETER") && OMAWEB_DEV_SWITCH("OMAWEB_QML_JIT") != "1")
+        qputenv("QV4_FORCE_INTERPRETER", "1");
+    QQuickWindow::setGraphicsApi((software || m_wayland) ? QSGRendererInterface::Software : QSGRendererInterface::OpenGL);
+}
+
+void App::startEngine()
+{
+    m_browser = std::make_unique<BrowserEngine>(m_profileSlug, m_wayland.get());
+    // Overlap cached filter loading with construction of the first window.
+    connect(m_browser.get(), &BrowserEngine::downloadsChanged, this, &App::updateVisibility);
+    m_browser->prepare();
+    m_engine = std::make_unique<QQmlApplicationEngine>();
+    m_engine->addImageProvider(QStringLiteral("fileicons"), new FileIcons);
+    m_engine->addImageProvider(QStringLiteral("lucide"), new LucideIcons);
 }
 
 bool App::subsurfacesEnabled() const
 {
-    return m_browser->wayland() != nullptr;
-}
-
-void App::setInstance(App *app)
-{
-    s_app = app;
+    return m_wayland != nullptr;
 }
 
 App *App::create(QQmlEngine *, QJSEngine *)
@@ -60,27 +168,33 @@ bool App::hideOnClose(QQuickWindow *window) const
     return m_policy.resident() && window == m_main;
 }
 
-void App::handleForwarded(const QStringList &arguments, const QString &token, SingleInstance::Respond respond)
+void App::dispatch(const Options &options, const QString &token, SingleInstance::Respond respond)
 {
-    QString error;
-    const auto options = parseOptions(arguments, &error);
-    if (!options)
-        return respond({2, QStringLiteral("omaweb: %1\n").arg(error)});
-    if (options->control == ControlCommand::None)
-        return respond(handle(*options, token));
+    if (options.control == ControlCommand::None) {
+        // An open acknowledges acceptance. Do not make the forwarding
+        // client wait for WebKit and QML to start on a slow device.
+        if (!m_engine && !options.help && !options.ping && !options.quit && !options.startsHidden()) {
+            respond({});
+            handle(options, token);
+            return;
+        }
+        return respond(handle(options, token));
+    }
 #ifdef OMAWEB_DEVELOPER_BUILD
     // Control commands run JavaScript in the open page: developer builds
     // started with --enable-control only.
     if (!m_controlEnabled)
         return respond({2, QStringLiteral("control disabled\n")});
 
-    if (options->control == ControlCommand::Navigate) {
-        if (options->controlArgument.isEmpty())
+    if (options.control == ControlCommand::Navigate) {
+        if (options.controlArgument.isEmpty())
             return respond({2, QStringLiteral("empty URL\n")});
         if (auto *window = ensureMainWindow()) {
+            m_activationToken = token;
+            m_restoreUri.clear();
             present(window);
             if (auto *view = viewOf(window)) {
-                view->load(options->controlArgument);
+                view->load(options.controlArgument);
                 return respond({});
             }
         }
@@ -88,12 +202,12 @@ void App::handleForwarded(const QStringList &arguments, const QString &token, Si
     WebView *view = viewOf(m_main);
     if (!view)
         return respond({1, QStringLiteral("no main view\n")});
-    if (options->control == ControlCommand::Info) {
+    if (options.control == ControlCommand::Info) {
         const auto json = QJsonDocument(view->infoSnapshot()).toJson(QJsonDocument::Compact);
         return respond({0, QString::fromUtf8(json) + QLatin1Char('\n')});
     }
-    if (options->control == ControlCommand::Eval) {
-        view->evaluateJavaScript(options->controlArgument, [respond](bool ok, const QString &result) {
+    if (options.control == ControlCommand::Eval) {
+        view->evaluateJavaScript(options.controlArgument, [respond](bool ok, const QString &result) {
             respond({ok ? 0 : 1, result + QLatin1Char('\n')});
         });
     }
@@ -122,19 +236,15 @@ SingleInstance::Reply App::handle(const Options &options, const QString &activat
     const QString uri = target.isEmpty() ? QString() : addressToUri(target);
     if (options.newWindow)
         openNewWindow(uri);
-    else if ((options.daemon || options.hidden) && uri.isEmpty()) {
-        // Warm start: session, context and filter now; the page process
-        // starts with the first window that is shown (it needs Qt's
-        // renderer, see README "Resident mode").
-        m_browser->prepare();
-        updateVisibility();
-    } else
+    else if (!options.startsHidden())
         openInMain(uri);
     return {0, {}};
 }
 
 bool App::ready() const
 {
+    if (!m_browser)
+        return true;
     if (!m_browser->prepared() || !m_browser->filter() || !m_browser->filter()->done())
         return false;
 #ifdef OMAWEB_DEVELOPER_BUILD
@@ -147,15 +257,22 @@ bool App::ready() const
 
 QQuickWindow *App::createWindow()
 {
-    QQmlComponent component(m_engine);
+    if (!m_engine)
+        startEngine();
+    QQmlComponent component(m_engine.get());
     component.loadFromModule("Omaweb", "BrowserWindow");
     QObject *object = component.create();
     auto *window = qobject_cast<QQuickWindow *>(object);
     if (!window) {
         qWarning("omaweb: cannot create a window: %s", qPrintable(component.errorString()));
         delete object;
+        updateVisibility();
         return nullptr;
     }
+    // Drop the scene graph's imported textures on hide. The committed
+    // buffer can still be rebound on a warm show without a new page frame.
+    if (devicePolicy().small)
+        window->setPersistentSceneGraph(false);
     m_windows.append(window);
     connect(window, &QWindow::visibleChanged, this, &App::updateVisibility);
     connect(window, &QObject::destroyed, this, [this] {
@@ -163,7 +280,7 @@ QQuickWindow *App::createWindow()
         updateVisibility();
     });
     if (WebView *view = viewOf(window))
-        connect(view, &WebView::readyChanged, this, &App::updateVisibility);
+        connect(view, &WebView::codecStateChanged, this, &App::updateVisibility);
     return window;
 }
 
@@ -198,12 +315,7 @@ void App::present(QQuickWindow *window)
     window->showMaximized();
     activate();
     if (!wasShown && !token.isEmpty()) {
-        auto *connection = new QMetaObject::Connection;
-        *connection = connect(window, &QQuickWindow::frameSwapped, this, [activate, connection] {
-            QObject::disconnect(*connection);
-            delete connection;
-            activate();
-        }, Qt::QueuedConnection);
+        connect(window, &QQuickWindow::frameSwapped, window, activate, Qt::ConnectionType(Qt::QueuedConnection | Qt::SingleShotConnection));
     }
 }
 
@@ -223,8 +335,11 @@ void App::openInMain(const QString &uri)
     // An empty window opens with the address field focused. Omaweb only
     // focuses it; Omarchy A's keyboard service decides to show the
     // on-screen keyboard for a focused text field.
+    const QString restore = std::exchange(m_restoreUri, QString());
     if (!uri.isEmpty())
         view->load(uri);
+    else if (!restore.isEmpty() && restore != QLatin1String("about:blank"))
+        view->load(restore);
     else if (view->trimmed())
         view->restore();
     else if (!m_appMode && (view->url().isEmpty() || view->url() == QLatin1String("about:blank")))
@@ -261,28 +376,51 @@ void App::quitAll()
 void App::updateVisibility()
 {
     int visible = 0;
-    bool hiddenPage = false;
-    for (const QPointer<QQuickWindow> &window : std::as_const(m_windows)) {
+    bool busy = m_browser && m_browser->hasDownloads();
+    for (const auto &window : std::as_const(m_windows)) {
         if (!window)
             continue;
         if (window->isVisible())
             ++visible;
-        else if (WebView *view = viewOf(window); view && !view->trimmed())
-            hiddenPage = true;
+        if (auto *view = viewOf(window); view && view->codecState() == QLatin1String("installing"))
+            busy = true;
     }
-    m_policy.setHasHiddenPage(hiddenPage);
+    if (m_browser && m_browser->display())
+        setScreenVisible(m_browser->display(), visible > 0);
     m_policy.setVisibleWindows(visible);
+    // A failed window creation or a terminated page can still own a session.
+    m_policy.setHasHiddenPage(m_engine && !visible);
+    m_policy.setBusy(busy);
 }
 
 void App::trimHiddenPages()
 {
-    for (const QPointer<QQuickWindow> &window : std::as_const(m_windows)) {
-        if (window && !window->isVisible()) {
-            if (WebView *view = viewOf(window))
+    // Queued out of GLib/Qt callbacks. An open or download may have won.
+    if (!m_policy.canTrim() || !resident())
+        return;
+    if (auto *view = viewOf(m_main))
+        m_restoreUri = view->resumeUri();
+    releaseEngine();
+#ifdef __GLIBC__
+    malloc_trim(0);
+#endif
+}
+
+void App::releaseEngine()
+{
+    m_policy.setHasHiddenPage(false);
+    const auto windows = std::exchange(m_windows, {});
+    for (const auto &window : windows) {
+        if (window) {
+            window->disconnect(this);
+            if (auto *view = viewOf(window); view && !window->isVisible())
                 view->trimWebProcess();
+            delete window.data();
         }
     }
-    updateVisibility();
+    // Destroy the entire JS heap and component cache after their last user.
+    m_engine.reset();
+    m_browser.reset();
 }
 
 bool App::hasIcon(const QString &nameOrMimeType)

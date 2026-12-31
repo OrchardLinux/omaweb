@@ -9,14 +9,13 @@ ResidentPolicy::ResidentPolicy(QObject *parent)
 {
     m_timer.setSingleShot(true);
     m_timer.setTimerType(Qt::VeryCoarseTimer);
-    connect(&m_timer, &QTimer::timeout, this, [this] {
-        if (allHidden())
-            Q_EMIT trimRequested();
-    });
+    connect(&m_timer, &QTimer::timeout, this, &ResidentPolicy::requestTrim);
 }
 
 void ResidentPolicy::setIdleTrimMs(qint64 ms)
 {
+    m_timer.stop();
+    m_due = false;
     m_idleTrimMs = qMax<qint64>(0, ms);
     reschedule();
 }
@@ -33,17 +32,30 @@ void ResidentPolicy::setHasHiddenPage(bool hasPage)
     reschedule();
 }
 
-void ResidentPolicy::memoryPressure()
+void ResidentPolicy::setBusy(bool busy)
 {
-    if (!allHidden())
+    if (m_busy == busy)
+        return;
+    m_busy = busy;
+    if (canTrim())
+        Q_EMIT trimRequested();
+}
+
+void ResidentPolicy::requestTrim()
+{
+    if (!allHidden() || m_due)
         return;
     m_timer.stop();
-    Q_EMIT trimRequested();
+    m_due = true;
+    if (canTrim())
+        Q_EMIT trimRequested();
 }
 
 void ResidentPolicy::reschedule()
 {
-    if (!allHidden() || m_idleTrimMs <= 0) {
+    if (!allHidden())
+        m_due = false;
+    if (!allHidden() || m_due || m_idleTrimMs <= 0) {
         m_timer.stop();
         return;
     }

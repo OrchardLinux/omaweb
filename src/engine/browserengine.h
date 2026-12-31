@@ -24,12 +24,12 @@ class BrowserEngine : public QObject
     Q_OBJECT
 public:
     static BrowserEngine *instance();
-    explicit BrowserEngine(const QString &profileSlug = {}, QObject *parent = nullptr);
+    explicit BrowserEngine(const QString &profileSlug, WaylandDisplay *wayland);
     ~BrowserEngine() override;
 
     // Creates what does not need a window: the network session, the web
     // context and the content filter (compiled or loaded from the cache).
-    // Resident mode calls it at start so the first page opens warm.
+    // Start this alongside QML loading on the first real open.
     void prepare();
 #ifdef OMAWEB_DEVELOPER_BUILD
     // Developer builds: seeded cookies are in before the first page loads.
@@ -40,8 +40,7 @@ public:
     // Creates the display on first use, matching the window's Qt Quick
     // renderer: OpenGL (zero-copy DMA-BUF frames) or software (shared-memory
     // frames). Every later window must use the same renderer.
-    bool enableWaylandSubsurfaces();
-    WaylandDisplay *wayland() const { return m_wayland.get(); }
+    WaylandDisplay *wayland() const { return m_wayland; }
     bool ensureDisplay(QQuickWindow *window, QString *error);
     WPEDisplay *display() const { return m_display; }
     RenderMode mode() const { return m_mode; }
@@ -49,14 +48,14 @@ public:
     WebKitWebContext *webContext() const { return m_context; }
     WebKitNetworkSession *networkSession() const { return m_session; }
 
+    bool hasDownloads() const { return m_downloads != 0; }
+    WebKitDownload *download(const QByteArray &uri);
+
     FilterCache *filter() const { return m_filter.get(); }
     WebKitUserContentFilter *compiledFilter() const;
     JavaScriptPrefs &javascript() { return m_javascript; }
     SitePermissions &permissions() { return m_permissions; }
     DesktopPagesPrefs &desktopPagesPrefs() { return m_desktopPages; }
-
-    // About 2 GiB of RAM or less: no back/forward page cache.
-    static bool lowMemoryDevice();
 
     // /usr/share/omaweb, or OMAWEB_DATA_DIR (running from a checkout).
     static QString dataDir();
@@ -65,10 +64,6 @@ public:
     // installed, each found by one of its GStreamer plugins; read once, and
     // again with recheck (after the codecs strip installed them).
     static QStringList missingMediaPackages(bool recheck = false);
-
-    // Graphics defaults for small devices, set in the environment before Qt
-    // and WebKit read it.
-    static void configureGraphicsEnvironment(bool software);
 
     // Desktop or mobile pages: the site's choice in the page options menu, else the
     // browser's default: the "desktop-pages" setting if there is one, else
@@ -89,6 +84,7 @@ public:
     bool setWebGPU(bool enabled);
 
 Q_SIGNALS:
+    void downloadsChanged();
     void filterChanged();
     void webGPUChanged();
     void webGPUAvailableChanged();
@@ -106,8 +102,10 @@ private:
     int m_pendingCookies = 0;
 #endif
 
+    void watchDownload(WebKitDownload *download);
+    int m_downloads = 0;
     QString m_profileSlug;
-    std::unique_ptr<WaylandDisplay> m_wayland;
+    WaylandDisplay *const m_wayland; // owned by App
     WPEDisplay *m_display = nullptr;
     RenderMode m_mode = RenderMode::Software;
     WebKitWebContext *m_context = nullptr;

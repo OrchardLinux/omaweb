@@ -6,6 +6,7 @@
 #pragma once
 
 #include "../core/devbuild.h"
+#include "../core/pagehelpers.h"
 #include "wpeplatform.h"
 
 #include <wpe/webkit.h>
@@ -130,6 +131,7 @@ public:
     bool pageFullscreen() const { return m_pageFullscreen; }
     QString renderPath() const { return m_renderPath; }
     QString renderProblem() const { return m_renderProblem; }
+    QString resumeUri() const { return m_trimmedUri.isEmpty() ? url() : m_trimmedUri; }
     bool trimmed() const { return m_trimmed; }
     bool ready() const { return m_ready; }
     QString displayUrl() const;
@@ -339,6 +341,10 @@ private:
     WebKitUserContentManager *m_contentManager = nullptr;
     QPointer<QQuickWindow> m_window;
     QString m_pendingUri;
+    const AddressParts &addressParts() const;
+    mutable QString m_addressUri;
+    mutable AddressParts m_addressParts;
+    int m_progressPercent = -1;
     bool m_ready = false;
     bool m_trimmed = false;
     QString m_trimmedUri;

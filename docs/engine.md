@@ -29,12 +29,14 @@ and `WPEInputMethodContext` whose `render_buffer` hands every frame to the
   in logical coordinates. A frame callback paces WebKit. The current buffer
   stays available across hide/show and earlier buffers return to WPE after
   compositor release. Qt handles input and draws overlays above the page.
-* **GPU path (Qt Quick on OpenGL ES):** the display gives WebKit Qt's
-  `EGLDisplay` and the DRM device behind it (`EGL_EXT_device_query`), so the
-  page process renders into DMA-BUFs. Each frame arrives as a
-  `WPEBufferDMABuf`, is imported once as an `EGLImage` (WPE caches it per
-  buffer) and bound to the item's texture with `glEGLImageTargetTexture2DOES`.
-  No pixel is copied.
+* With OpenGL ES, Omaweb asks Qt's EGL display for the DRM device and
+  the DMA-BUF formats and modifiers it supports. Omaweb gives WebKit
+  those details and keeps the EGL handle in Qt. If WPE 2.54 caches that
+  handle, it calls `eglTerminate` when it releases the display. QtWayland
+  then fails to open the next window. On a texture cache miss, the render
+  thread imports the DMA-BUF planes into the current EGL display, binds
+  the image with `glEGLImageTargetTexture2DOES` and releases the image.
+  The texture keeps the storage without a pixel copy.
 * **Software path (Qt Quick's software renderer):** the display has no EGL
   and no DRM device, so WebKit uses shared memory, and the page process is
   told to paint with Skia on the CPU (`WEBKIT_SKIA_ENABLE_CPU_RENDERING=1`).
@@ -88,16 +90,50 @@ Signals: `loadFailed(uri, message)`, `webProcessTerminated()`.
 
 ### Resident mode
 
-`omaweb --resident URL` (or an empty
-`~/.config/omaweb/resident`) makes closing the main window hide it; the next
-open is immediate. While every window is hidden, the page process is
-stopped after one minute on devices with at most 2 GiB of RAM, or five minutes otherwise (`--idle-trim-minutes N`, 0 = never) or at once
-on a low-memory warning (GLib's memory monitor). Opening again reloads the
-last page. `omaweb --daemon` starts hidden with the network session and the
-content filter ready; the page process starts with the first window shown,
-because it needs Qt's renderer to choose between the GPU and the software
-path. `omaweb --ping` exits 0 when a browser is ready, `omaweb --quit` ends it.
+Without an address, `omaweb --daemon` and `omaweb --hidden` start a Qt GUI
+application with a private socket. Use `--ping` to check the listener and
+`--quit` to stop it. A normal launch, a positional address, `--open URL`
+or `--new-window` loads the private library `libomaweb_ui.so` in the
+`omaweb/` subdirectory of the library directory. The browser prepares
+cookies and the content filter while QML creates the window. The WPE
+display waits for Qt's renderer. Once the window opens, the readiness
+check includes the filter, any developer cookie seeds and the page load.
 
+With `--resident` or an empty `~/.config/omaweb/resident` file, closing
+the main window hides it. Reopen it before the timer expires to reuse
+the window. Once all windows stay hidden for one minute on devices with
+at most 2 GiB of RAM, or five minutes otherwise, Omaweb keeps the main
+address in memory and drops the windows, QML engine and WebKit session.
+A new address takes priority on reopen. The browser can lose history,
+form data and session cookies. Persistent cookies and site data on disk
+stay in the profile. The private library stays loaded because QML and
+WebKit register types for the life of the process.
+
+Omaweb sets up the Qt Quick renderer and optional Wayland bindings once.
+It makes each session's WPE display primary before its first page, even
+if the compositor still holds an old buffer. The subsurface clock sleeps
+while all windows are hidden. Omaweb joins the clock thread before it
+releases the context. Qt keeps its connection and EGL display.
+
+Use `--idle-trim-minutes N` to set the delay. Zero disables the timer.
+A GLib low memory warning still requests an immediate trim. Omaweb waits
+for downloads and codec installation to finish. Showing any window
+cancels a pending trim.
+
+### Small devices
+
+On devices with at most 1 GiB of RAM, Omaweb asks WebKit to check memory
+every five seconds. It uses 384 MiB for web content and 64 MiB for the
+network process to calculate when to free memory. The GL texture cache
+keeps up to four imports and drops old sizes on a miss. The window can
+release its scene graph when it hides.
+
+On these devices with one or two cores, Omaweb starts one CPU painting
+worker. It sets the number of garbage collection markers to the number
+of online cores. Explicit WebKit and JavaScriptCore settings take priority.
+WebKit throttles timers and suspends CSS animations on hidden pages.
+Omaweb turns off Speculation Rules prefetch and keeps ordinary resource
+preload, video and WebGL.
 
 ### Pop-ups
 
