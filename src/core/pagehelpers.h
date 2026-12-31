@@ -82,4 +82,9 @@ enum class NavigationSchemeAction {
 //   pages that auto-redirect to an app link stay on their web fallback.
 NavigationSchemeAction classifyNavigationScheme(const QString &uri, bool userInitiated);
 
+// Optional video packages missing from a GStreamer plugin directory.
+// libgstlibav.so provides avdec_aac, satisfying AAC decode even when
+// libgstfdkaac.so from gst-plugins-bad is absent.
+QStringList missingMediaPackagesIn(const QString &pluginDir);
+
 } // namespace omaweb

@@ -237,6 +237,24 @@ private Q_SLOTS:
         QFETCH(int, expected);
         QCOMPARE(int(classifyNavigationScheme(uri, userInitiated)), expected);
     }
+
+    void missingMediaPackages()
+    {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QCOMPARE(missingMediaPackagesIn(dir.path()),
+                 (QStringList{"gst-plugins-base", "gst-plugins-good", "gst-plugins-bad", "gst-libav"}));
+
+        touch(dir.filePath("libgstopus.so"));
+        touch(dir.filePath("libgstisomp4.so"));
+        touch(dir.filePath("libgstlibav.so"));
+        // With libgstlibav.so present (avdec_aac), gst-plugins-bad must not be reported missing.
+        QVERIFY(missingMediaPackagesIn(dir.path()).isEmpty());
+
+        QVERIFY(QFile::remove(dir.filePath("libgstlibav.so")));
+        touch(dir.filePath("libgstfdkaac.so"));
+        QCOMPARE(missingMediaPackagesIn(dir.path()), (QStringList{"gst-libav"}));
+    }
 };
 
 QTEST_GUILESS_MAIN(PageHelpersTest)
