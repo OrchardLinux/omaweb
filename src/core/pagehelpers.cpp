@@ -225,4 +225,24 @@ NavigationSchemeAction classifyNavigationScheme(const QString &uri, bool userIni
     return userInitiated ? NavigationSchemeAction::OpenExternal : NavigationSchemeAction::Ignore;
 }
 
+QStringList missingMediaPackagesIn(const QString &pluginDir)
+{
+    const auto hasPlugin = [&pluginDir](const char *plugin) {
+        return QFileInfo::exists(pluginDir + QLatin1Char('/') + QLatin1String(plugin));
+    };
+    QStringList list;
+    if (!hasPlugin("libgstopus.so"))
+        list.append(QStringLiteral("gst-plugins-base"));
+    if (!hasPlugin("libgstisomp4.so"))
+        list.append(QStringLiteral("gst-plugins-good"));
+    // libgstlibav.so provides avdec_aac, satisfying AAC decode even when
+    // libgstfdkaac.so from gst-plugins-bad is absent.
+    const bool hasLibav = hasPlugin("libgstlibav.so");
+    if (!hasPlugin("libgstfdkaac.so") && !hasLibav)
+        list.append(QStringLiteral("gst-plugins-bad"));
+    if (!hasLibav)
+        list.append(QStringLiteral("gst-libav"));
+    return list;
+}
+
 } // namespace omaweb

@@ -2,6 +2,7 @@
 
 #include "../core/browsersettings.h"
 #include "../core/devbuild.h"
+#include "../core/pagehelpers.h"
 #include "../core/storagequota.h"
 #include "webkitfilterstore.h"
 #include "waylandsubsurface.h"
@@ -98,20 +99,7 @@ static qint64 physicalMemory()
 
 QStringList BrowserEngine::missingMediaPackages(bool recheck)
 {
-    const auto look = [] {
-        const std::pair<const char *, const char *> packages[] = {
-            {"gst-plugins-base", "libgstopus.so"},
-            {"gst-plugins-good", "libgstisomp4.so"},
-            {"gst-plugins-bad", "libgstfdkaac.so"},
-            {"gst-libav", "libgstlibav.so"},
-        };
-        QStringList list;
-        for (const auto &[package, plugin] : packages) {
-            if (!QFileInfo::exists(QStringLiteral(OMAWEB_GST_PLUGIN_DIR "/") + QLatin1String(plugin)))
-                list.append(QLatin1String(package));
-        }
-        return list;
-    };
+    const auto look = [] { return missingMediaPackagesIn(QStringLiteral(OMAWEB_GST_PLUGIN_DIR)); };
     static QStringList missing = look();
     if (recheck)
         missing = look();
@@ -516,6 +504,13 @@ void BrowserEngine::prepare()
         webkit_memory_pressure_settings_free(webMem);
     } else
         m_context = webkit_web_context_new();
+    // WPE 2.54 BubblewrapLauncher binds /dev/v4l, /dev/video[0-9]+,
+    // /dev/media[0-9]+ and /dev/v4l-subdev[0-9]+, while
+    // webkit_web_context_add_path_to_sandbox rejects /dev/* paths. It omits
+    // /run/udev, which libgstv4l2codecs' GUdevClient needs inside WPEWebProcess
+    // to enumerate stateless V4L2 media and video decoders such as VXD390.
+    if (QFileInfo::exists(QStringLiteral("/run/udev")))
+        webkit_web_context_add_path_to_sandbox(m_context, "/run/udev", TRUE);
     m_session = createNetworkSession(data, cache, !m_profileSlug.isEmpty());
     // Sites stay logged in across launches, like every other browser.
     if (OMAWEB_DEV_SWITCH("OMAWEB_EPHEMERAL_COOKIES") != "1") {
