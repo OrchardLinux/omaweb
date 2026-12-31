@@ -3,6 +3,7 @@
 // name a download is saved under and the address shown in the bar.
 #pragma once
 
+#include <QByteArray>
 #include <QDateTime>
 #include <QList>
 #include <QString>
@@ -81,5 +82,9 @@ enum class NavigationSchemeAction {
 //   to the system when user-initiated (a tap/click), and ignored otherwise so
 //   pages that auto-redirect to an app link stay on their web fallback.
 NavigationSchemeAction classifyNavigationScheme(const QString &uri, bool userInitiated);
+
+// Default user agent strings for mobile and desktop page modes.
+QByteArray mobileUserAgent();
+QByteArray desktopUserAgent();
 
 } // namespace omaweb
