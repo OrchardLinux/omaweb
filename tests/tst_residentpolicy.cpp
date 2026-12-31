@@ -80,6 +80,61 @@ private Q_SLOTS:
         QCOMPARE(trims.count(), 0);
     }
 
+    void busyDefersUntilFinished()
+    {
+        ResidentPolicy policy;
+        QSignalSpy trims(&policy, &ResidentPolicy::trimRequested);
+        policy.setIdleTrimMs(0);
+        policy.setHasHiddenPage(true);
+        policy.setBusy(true);
+        policy.memoryPressure();
+        QVERIFY(!policy.canTrim());
+        QCOMPARE(trims.count(), 0);
+        policy.setBusy(false);
+        QVERIFY(policy.canTrim());
+        QCOMPARE(trims.count(), 1);
+        policy.memoryPressure();
+        QCOMPARE(trims.count(), 1);
+        policy.setHasHiddenPage(false);
+        QVERIFY(!policy.canTrim());
+    }
+
+    void reopenCancelsDeferredTrim()
+    {
+        ResidentPolicy policy;
+        QSignalSpy trims(&policy, &ResidentPolicy::trimRequested);
+        policy.setHasHiddenPage(true);
+        policy.setBusy(true);
+        policy.memoryPressure();
+        policy.setVisibleWindows(1);
+        policy.setBusy(false);
+        QCOMPARE(trims.count(), 0);
+        policy.setVisibleWindows(0);
+        QVERIFY(policy.trimPending());
+        policy.memoryPressure();
+        QVERIFY(policy.canTrim());
+        // An open can race the queued teardown, even after notification.
+        policy.setVisibleWindows(1);
+        QVERIFY(!policy.canTrim());
+        QCOMPARE(trims.count(), 1);
+    }
+
+    void timerChangeWhileHidden()
+    {
+        ResidentPolicy policy;
+        policy.setHasHiddenPage(true);
+        policy.setIdleTrimMs(0);
+        QVERIFY(!policy.trimPending());
+        policy.setIdleTrimMs(60000);
+        QVERIFY(policy.trimPending());
+        policy.memoryPressure();
+        policy.setBusy(true);
+        QVERIFY(!policy.canTrim());
+        policy.setIdleTrimMs(0);
+        policy.setBusy(false);
+        QVERIFY(!policy.canTrim());
+    }
+
     void hugeTimeoutsClamp()
     {
         ResidentPolicy policy;

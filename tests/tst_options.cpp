@@ -39,6 +39,22 @@ private Q_SLOTS:
         QVERIFY(!parseOptions({}, &error)->wantsResident());
     }
 
+    void lazyDaemon()
+    {
+        QString error;
+        QVERIFY(parseOptions({"--daemon", "--idle-trim-minutes", "5"}, &error)->startsHidden());
+        QVERIFY(parseOptions({"--hidden"}, &error)->startsHidden());
+        QVERIFY(!parseOptions({"--daemon", "--new-window"}, &error)->startsHidden());
+        QVERIFY(!parseOptions({"--resident"}, &error)->startsHidden());
+        const auto open = parseOptions({"--daemon", "--open", "about:blank"}, &error);
+        QVERIFY(open);
+        QVERIFY(!open->startsHidden());
+        QCOMPARE(open->target(), QString("about:blank"));
+        QVERIFY(!parseOptions({"--open"}, &error));
+        QVERIFY(!parseOptions({"--open", "--quit"}, &error));
+        QVERIFY(!parseOptions({"--app=example.com", "--app-id=example", "--hidden"}, &error)->startsHidden());
+    }
+
     void trimMinutes()
     {
         QString error;

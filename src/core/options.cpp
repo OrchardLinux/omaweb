@@ -55,6 +55,14 @@ std::optional<Options> parseOptions(const QStringList &arguments, QString *error
             options.hidden = true;
         } else if (arg == QLatin1String("--daemon")) {
             options.daemon = true;
+        } else if (arg == QLatin1String("--open")) {
+            // An explicit open is the normal positional invocation.
+            if (i + 1 == arguments.size() || arguments.at(i + 1).startsWith(QLatin1String("--"))) {
+                if (error)
+                    *error = QStringLiteral("--open needs an address");
+                return std::nullopt;
+            }
+            options.targets.append(arguments.at(++i));
         } else if (arg == QLatin1String("--new-window")) {
             options.newWindow = true;
 #ifdef OMAWEB_DEVELOPER_BUILD
@@ -168,9 +176,10 @@ QString usageText()
         "\n"
         "options:\n"
         "  --resident               Keep the browser hidden on close; reuse processes\n"
-        "  --daemon                 Start hidden in resident mode and prewarm about:blank\n"
+        "  --daemon                 Listen for opens without starting the browser engine\n"
         "  --hidden                 Start hidden (implies --resident)\n"
         "  --idle-trim-minutes N    Stop the hidden page process after N minutes (0=off, default 1 on <=2 GiB, otherwise 5)\n"
+        "  --open URL               Open an address in the main window\n"
         "  --new-window             Open a new window in the running instance\n"
         "  --app [URL]              Run as a chromeless web app (requires --app-id)\n"
         "  --app-id ID              Desktop/profile id for an isolated web app instance\n"

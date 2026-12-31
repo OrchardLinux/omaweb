@@ -1,23 +1,15 @@
 // Omaweb: a small touch browser for Omarchy A, on WPE WebKit and Qt Quick.
-#include "app.h"
+#include "browser.h"
 #include "core/devbuild.h"
-#include "core/options.h"
-#include "core/singleinstance.h"
-#include "engine/browserengine.h"
-#include "fileicons.h"
-
-#include <gio/gio.h>
+#include "core/runtime.h"
 
 #include <QDir>
 #include <QFileInfo>
 #include <QGuiApplication>
-#include <QIcon>
+#include <QLibrary>
 #include <QStandardPaths>
-#include <QSurfaceFormat>
-#include <QQmlApplicationEngine>
-#include <QQuickWindow>
 #include <QSocketNotifier>
-#include <QTimer>
+#include <memory>
 
 #include <atomic>
 #include <cerrno>
@@ -57,11 +49,6 @@ QStringList resolveFileArguments(QStringList arguments)
     return arguments;
 }
 
-void onLowMemory(GMemoryMonitor *, GMemoryMonitorWarningLevel, gpointer app)
-{
-    static_cast<omaweb::App *>(app)->memoryPressure();
-}
-
 // SIGTERM, SIGINT and SIGHUP close the browser as --quit does. The default
 // action ends this process at once, without closing WebKit's sandboxed
 // processes, and an inherited "ignore" would keep it running. The handler
@@ -84,16 +71,19 @@ void onQuitSignal(int signal)
     errno = savedErrno;
 }
 
-void quitOnSignals(QObject *parent, omaweb::App *app)
+void quitOnSignals(QObject *parent, const std::unique_ptr<omaweb::Browser> &browser)
 {
     if (pipe2(quitPipe, O_CLOEXEC | O_NONBLOCK) != 0)
         return;
     auto *notifier = new QSocketNotifier(quitPipe[0], QSocketNotifier::Read, parent);
-    QObject::connect(notifier, &QSocketNotifier::activated, parent, [notifier, app] {
+    QObject::connect(notifier, &QSocketNotifier::activated, parent, [notifier, &browser] {
         char byte;
         while (read(quitPipe[0], &byte, 1) > 0) { }
         notifier->setEnabled(false);
-        app->quitAll();
+        if (browser)
+            browser->quitAll();
+        else
+            QCoreApplication::quit();
     });
     struct sigaction action = {};
     action.sa_handler = onQuitSignal;
@@ -163,7 +153,7 @@ int main(int argc, char **argv)
 
     // Choose the WPE rendering policy before WebKit starts any processes.
     const bool software = qgetenv("OMAWEB_RENDERER") == "software" || qgetenv("QT_QUICK_BACKEND") == "software";
-    omaweb::BrowserEngine::configureGraphicsEnvironment(software);
+    omaweb::configureEnvironment(omaweb::devicePolicy(), software);
     QGuiApplication app(argc, argv);
     // Give each --app-id its own per-user config directory unless explicitly
     // overridden. Installed assets (rules.json) remain under OMAWEB_DATA_DIR;
@@ -174,35 +164,6 @@ int main(int argc, char **argv)
         qputenv("OMAWEB_CONFIG_DIR", configDir.toUtf8());
     }
 
-    omaweb::BrowserEngine browser(appSlug);
-    const auto forceSoftwareGL = qgetenv("LIBGL_ALWAYS_SOFTWARE").toLower();
-    const bool cpuGL = forceSoftwareGL == "1" || forceSoftwareGL == "yes" || forceSoftwareGL == "y"
-        || forceSoftwareGL == "true" || forceSoftwareGL == "t";
-    const bool direct = !cpuGL && !software && qgetenv("OMAWEB_RENDERER") != "opengl"
-        && OMAWEB_DEV_SWITCH("OMAWEB_WAYLAND_SUBSURFACE") != "0" && OMAWEB_DEV_SWITCH("OMAWEB_SCREENSHOT").isEmpty()
-        && qgetenv("WEBKIT_SKIA_ENABLE_CPU_RENDERING") != "1" && browser.enableWaylandSubsurfaces();
-    if (direct) {
-        QQuickWindow::setDefaultAlphaBuffer(true);
-        qInfo("omaweb: Wayland DMA-BUF subsurfaces with software Qt chrome");
-    }
-    if (!direct && !software && OMAWEB_DEV_SWITCH("OMAWEB_GL_DEPTH_STENCIL") != "1") {
-        // The opaque window clips only axis-aligned rectangles.
-        auto format = QSurfaceFormat::defaultFormat();
-        format.setDepthBufferSize(0);
-        format.setStencilBufferSize(0);
-        format.setAlphaBufferSize(0);
-        format.setSamples(0);
-        QSurfaceFormat::setDefaultFormat(format);
-        // Qt Quick also uses this flag to allocate the RHI swapchain's
-        // depth/stencil renderbuffer and to select its 2D painter order.
-        qputenv("QSG_NO_DEPTH_BUFFER", "1");
-        QQuickWindow::setDefaultAlphaBuffer(false);
-    }
-    // QML's JavaScript runs in the interpreter: no JIT code pages.
-    if (qEnvironmentVariableIsEmpty("QV4_FORCE_INTERPRETER") && OMAWEB_DEV_SWITCH("OMAWEB_QML_JIT") != "1")
-        qputenv("QV4_FORCE_INTERPRETER", "1");
-    QQuickWindow::setGraphicsApi((software || direct) ? QSGRendererInterface::Software : QSGRendererInterface::OpenGL);
-
     QCoreApplication::setOrganizationName(QStringLiteral("omaweb"));
     QCoreApplication::setApplicationName(QStringLiteral("omaweb"));
     QCoreApplication::setApplicationVersion(QStringLiteral(OMAWEB_VERSION));
@@ -210,15 +171,50 @@ int main(int argc, char **argv)
     QGuiApplication::setApplicationDisplayName(displayTitle);
     QGuiApplication::setDesktopFileName(options->appId.isEmpty() ? QStringLiteral("org.orchardlinux.omaweb") : options->appId);
 
-    QQmlApplicationEngine engine;
-    engine.addImageProvider(QStringLiteral("fileicons"), new omaweb::FileIcons);
-    engine.addImageProvider(QStringLiteral("lucide"), new omaweb::LucideIcons);
-    omaweb::App omawebApp(&engine, &browser, options->enableControl);
-    omawebApp.setAppMode(options->appMode, displayTitle);
-    omaweb::App::setInstance(&omawebApp);
+    QGuiApplication::setQuitOnLastWindowClosed(false);
+    // Registered QML types and WebKit callbacks outlive individual sessions.
+    QLibrary library;
+    library.setLoadHints(QLibrary::PreventUnloadHint);
+    std::unique_ptr<omaweb::Browser> browser;
+    auto startup = *options;
+    auto dispatch = [&](const omaweb::Options &request, const QString &token, omaweb::SingleInstance::Respond respond) {
+        if (!browser) {
+            if (request.quit) {
+                respond({});
+                QCoreApplication::quit();
+                return;
+            }
+            if (request.idleTrimMinutes)
+                startup.idleTrimMinutes = request.idleTrimMinutes;
+            if (request.help)
+                return respond({0, omaweb::usageText()});
+            if (request.ping)
+                return respond({});
+            if (request.control != omaweb::ControlCommand::None) {
+                if (!startup.enableControl)
+                    return respond({2, QStringLiteral("control disabled\n")});
+                if (request.control != omaweb::ControlCommand::Navigate)
+                    return respond({1, QStringLiteral("no main view\n")});
+            } else if (request.startsHidden() && OMAWEB_DEV_SWITCH("OMAWEB_SCREENSHOT").isEmpty())
+                return respond({});
 
-    if ((!options->noRemote || options->enableControl) && !instance.listen([&omawebApp](const QStringList &forwarded, const QString &token, omaweb::SingleInstance::Respond respond) {
-            omawebApp.handleForwarded(forwarded, token, std::move(respond));
+            const QDir bin(QCoreApplication::applicationDirPath());
+            const QString name = QStringLiteral("libomaweb_ui.so");
+            const QString installed = bin.filePath(QStringLiteral(OMAWEB_UI_DIR "/") + name);
+            library.setFileName(QFileInfo::exists(installed) ? installed : bin.filePath(name));
+            const auto create = reinterpret_cast<omaweb::CreateBrowser>(library.resolve("omawebCreateBrowser"));
+            if (!create)
+                return respond({1, QStringLiteral("omaweb: %1\n").arg(library.errorString())});
+            browser.reset(create(startup));
+        }
+        browser->dispatch(request, token, std::move(respond));
+    };
+    if ((!options->noRemote || options->enableControl) && !instance.listen([&](const QStringList &forwarded, const QString &token, omaweb::SingleInstance::Respond respond) {
+            QString error;
+            if (auto request = omaweb::parseOptions(forwarded, &error))
+                dispatch(*request, token, std::move(respond));
+            else
+                respond({2, QStringLiteral("omaweb: %1\n").arg(error)});
         })) {
         if (options->noRemote) {
             print(QStringLiteral("omaweb: cannot listen on the profile socket\n"), stderr);
@@ -233,56 +229,10 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    quitOnSignals(&app, &omawebApp);
-
-    GMemoryMonitor *memoryMonitor = g_memory_monitor_dup_default();
-    if (memoryMonitor)
-        g_signal_connect(memoryMonitor, "low-memory-warning", G_CALLBACK(onLowMemory), &omawebApp);
-
-    const omaweb::SingleInstance::Reply reply = omawebApp.handle(*options, activationToken);
+    quitOnSignals(&app, browser);
+    // Startup never runs asynchronous developer controls.
+    omaweb::SingleInstance::Reply reply;
+    dispatch(*options, activationToken, [&](auto result) { reply = std::move(result); });
     print(reply.output, reply.exitCode ? stderr : stdout);
-    if (reply.exitCode)
-        return reply.exitCode;
-
-#ifdef OMAWEB_DEVELOPER_BUILD
-    // Tests (CI's smoke run, a developer build): OMAWEB_SCREENSHOT=FILE saves
-    // the first window OMAWEB_SCREENSHOT_DELAY seconds (default 10) after
-    // start, then quits.
-    if (const QString shot = qEnvironmentVariable("OMAWEB_SCREENSHOT"); !shot.isEmpty()) {
-        // ... and says whether its desktop entry's icon is found (in
-        // hicolor where no icon theme is set, as headless).
-        fprintf(stderr, "omaweb test: icon theme '%s', paths %s\n", qPrintable(QIcon::themeName()),
-            qPrintable(QIcon::themeSearchPaths().join(QLatin1Char(':'))));
-        // Headless there is no desktop platform theme to name the XDG icon
-        // directories; add them as it does.
-        QStringList paths = QIcon::themeSearchPaths();
-        for (const QString &dir : QStandardPaths::standardLocations(QStandardPaths::GenericDataLocation))
-            if (!paths.contains(dir + QLatin1String("/icons")))
-                paths.append(dir + QLatin1String("/icons"));
-        QIcon::setThemeSearchPaths(paths);
-        if (QIcon::themeName().isEmpty())
-            QIcon::setThemeName(QStringLiteral("hicolor"));
-        fprintf(stderr, "omaweb test: icon %s\n",
-            QIcon::fromTheme(QStringLiteral("omarchy-browser")).isNull() ? "missing" : "found");
-        const int delay = qEnvironmentVariableIsSet("OMAWEB_SCREENSHOT_DELAY") ? qEnvironmentVariableIntValue("OMAWEB_SCREENSHOT_DELAY") : 10;
-        QTimer::singleShot(delay * 1000, &app, [shot] {
-            int status = 1;
-            for (QWindow *window : QGuiApplication::topLevelWindows()) {
-                auto *quick = qobject_cast<QQuickWindow *>(window);
-                if (quick && quick->isVisible()) {
-                    status = quick->grabWindow().save(shot) ? 0 : 1;
-                    break;
-                }
-            }
-            QCoreApplication::exit(status);
-        });
-    }
-#endif
-
-    const int status = app.exec();
-    if (memoryMonitor) {
-        g_signal_handlers_disconnect_by_data(memoryMonitor, &omawebApp);
-        g_object_unref(memoryMonitor);
-    }
-    return status;
+    return reply.exitCode ? reply.exitCode : app.exec();
 }

@@ -5,10 +5,11 @@
 #include "../core/filtercache.h"
 
 #include <wpe/webkit.h>
+#include <QPointer>
 
 namespace omaweb {
 
-class WebKitFilterStore : public FilterStore
+class WebKitFilterStore : public QObject, public FilterStore
 {
 public:
     explicit WebKitFilterStore(const QString &storagePath);

@@ -62,14 +62,21 @@ public:
     virtual void imeReset() = 0;
 };
 
-// A connected display. In OpenGL mode eglDisplay is Qt's EGLDisplay; the
-// DRM device behind it is looked up with EGL_EXT_device_query. In Software
-// mode eglDisplay is ignored and the display has no EGL and no DRM device.
+// In OpenGL mode borrow Qt's EGLDisplay only to discover capabilities.
+// WPEDisplay must never take ownership of it.
 // Returns nullptr and sets error when the display cannot be used.
 WPEDisplay *createDisplay(RenderMode mode, void *eglDisplay, WaylandDisplay *, QString *error);
 
+// Import into the current Qt context's bound GL_TEXTURE_2D.
+bool bindDmaBuf(WPEBufferDMABuf *buffer, QString *problem);
+
 // Queue the producer fence on the current render context before sampling.
 bool waitForRenderingFence(WPEBuffer *buffer, bool allowEglWait = true);
+
+// Suspend ticks while all windows are hidden. Join the worker before
+// releasing the context, even if a compositor still holds a view.
+void setScreenVisible(WPEDisplay *, bool visible);
+void stopScreenClock(WPEDisplay *);
 
 // Balance frame requests with their Wayland timestamp, or nullopt if cancelled.
 // Frame callbacks pace WebKit, tracked per view (any distinct pointer).

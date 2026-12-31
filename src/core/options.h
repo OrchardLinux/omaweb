@@ -20,7 +20,7 @@ struct Options {
     bool help = false;
     bool resident = false;   // --resident: closing hides; processes stay warm
     bool hidden = false;     // --hidden: start hidden (implies resident)
-    bool daemon = false;     // --daemon: start hidden, prewarm a blank page
+    bool daemon = false;     // --daemon: start as an idle resident listener
     bool newWindow = false;  // --new-window
     bool ping = false;       // --ping: exit 0 when a ready instance runs
     bool quit = false;       // --quit: stop a running instance
@@ -45,6 +45,7 @@ struct Options {
 #endif
 
     QString target() const { return targets.join(QLatin1Char(' ')).trimmed(); }
+    bool startsHidden() const { return (daemon || hidden) && !newWindow && target().isEmpty(); }
     bool wantsResident() const { return resident || hidden || daemon; }
     // Sanitized instance/profile slug from --app-id (empty when not set).
     QString appSlug() const;

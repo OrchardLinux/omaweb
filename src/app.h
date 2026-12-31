@@ -1,10 +1,10 @@
 // The browser process: windows, forwarded command lines, resident mode.
 #pragma once
 
+#include "browser.h"
 #include "core/devbuild.h"
-#include "core/options.h"
 #include "core/residentpolicy.h"
-#include "core/singleinstance.h"
+#include <memory>
 
 #include <QList>
 #include <QObject>
@@ -17,8 +17,9 @@ namespace omaweb {
 
 class BrowserEngine;
 class WebView;
+class WaylandDisplay;
 
-class App : public QObject
+class App : public QObject, public Browser
 {
     Q_OBJECT
     QML_NAMED_ELEMENT(OmawebApp)
@@ -40,19 +41,13 @@ class App : public QObject
     Q_PROPERTY(QString testShow READ testShow CONSTANT)
 
 public:
-    App(QQmlEngine *engine, BrowserEngine *browser, bool controlEnabled, QObject *parent = nullptr);
+    explicit App(const Options &startup);
+    ~App() override;
     static App *create(QQmlEngine *, QJSEngine *);
-    static void setInstance(App *app);
 
     bool resident() const { return m_policy.resident(); }
     bool appMode() const { return m_appMode; }
     QString appTitle() const { return m_appTitle; }
-    void setAppMode(bool enabled, const QString &title)
-    {
-        m_appMode = enabled;
-        if (!title.isEmpty())
-            m_appTitle = title;
-    }
     bool subsurfacesEnabled() const;
     static bool eagerPopups() { return OMAWEB_DEV_SWITCH("OMAWEB_EAGER_POPUPS") == "1"; }
     static bool barLayer()
@@ -71,14 +66,14 @@ public:
     // Handles a command line, our own or a forwarded one, with the XDG
     // activation token of the launch it came from (empty: none).
     SingleInstance::Reply handle(const Options &options, const QString &activationToken);
-    void handleForwarded(const QStringList &arguments, const QString &token, SingleInstance::Respond respond);
+    void dispatch(const Options &options, const QString &token, SingleInstance::Respond respond) override;
 
     // The system is short of memory (GMemoryMonitor): hidden pages go.
     void memoryPressure() { m_policy.memoryPressure(); }
 
     // --quit, SIGTERM, SIGINT or SIGHUP: every window goes, resident or
     // not, and with them WebKit's processes; then the event loop ends.
-    void quitAll();
+    void quitAll() override;
 
     // Whether the icon theme has an icon for this name or MIME type (the
     // UI then asks image://fileicons for it, else draws a line glyph).
@@ -102,15 +97,22 @@ private:
     bool ready() const;
     void setResident(bool resident);
 
-    QQmlEngine *m_engine;
-    BrowserEngine *m_browser;
+    void configureRenderer();
+    void startEngine();
+    void releaseEngine();
+    const QString m_profileSlug;
+    // Qt owns one Wayland connection for the life of QGuiApplication.
+    std::unique_ptr<WaylandDisplay> m_wayland;
+    std::unique_ptr<BrowserEngine> m_browser;
+    std::unique_ptr<QQmlEngine> m_engine;
     const bool m_controlEnabled;
     ResidentPolicy m_policy;
     QPointer<QQuickWindow> m_main;
     QList<QPointer<QQuickWindow>> m_windows;
+    QString m_restoreUri;
     QString m_activationToken; // the current launch's, for present()
-    bool m_appMode = false;
-    QString m_appTitle = QStringLiteral("Omaweb");
+    const bool m_appMode;
+    const QString m_appTitle;
 };
 
 } // namespace omaweb

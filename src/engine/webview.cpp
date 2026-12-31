@@ -4,9 +4,9 @@
 #include "../core/address.h"
 #include "../core/devbuild.h"
 #include "../core/pagehelpers.h"
+#include "../core/runtime.h"
 #include "browserengine.h"
 
-#include <EGL/egl.h>
 #include <libpsl.h>
 
 #include <QClipboard>
@@ -56,15 +56,6 @@ constexpr quint32 formatXBGR8888 = fourcc('X', 'B', '2', '4');
 // Height of one software tile, in logical pixels: damage is honoured at this
 // granularity (Qt's software renderer repaints whole nodes).
 constexpr int tileHeight = 128;
-
-// glEGLImageTargetTexture2DOES binds an EGLImage to a texture without a
-// copy (GL_OES_EGL_image).
-using ImageTargetTexture2DOES = void (*)(unsigned target, void *image);
-ImageTargetTexture2DOES imageTargetTexture2DOES()
-{
-    static auto proc = reinterpret_cast<ImageTargetTexture2DOES>(eglGetProcAddress("glEGLImageTargetTexture2DOES"));
-    return proc;
-}
 
 WPEModifiers keyboardModifiers(Qt::KeyboardModifiers modifiers)
 {
@@ -272,13 +263,10 @@ public:
         }
 
         if (cache)
-            collectExpired();
-        GError *error = nullptr;
-        void *image = wpe_buffer_import_to_egl_image(buffer, &error);
+            collectExpired(size);
         auto *context = QOpenGLContext::currentContext();
-        if (!image || !context || !imageTargetTexture2DOES()) {
-            *problem = QString::fromUtf8(error ? error->message : "cannot bind EGL images (GL_OES_EGL_image)");
-            g_clear_error(&error);
+        if (!context) {
+            *problem = QStringLiteral("no current OpenGL context");
             return false;
         }
         if (!frame || cache)
@@ -293,8 +281,10 @@ public:
             gl->glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
         } else
             gl->glBindTexture(GL_TEXTURE_2D, frame->id);
-        imageTargetTexture2DOES()(GL_TEXTURE_2D, image);
+        const bool bound = bindDmaBuf(WPE_BUFFER_DMA_BUF(buffer), problem);
         gl->glBindTexture(GL_TEXTURE_2D, 0);
+        if (!bound)
+            return false;
         if (!frame->texture || frame->texture->textureSize() != size || frame->texture->hasAlphaChannel() == opaque) {
             auto *wrapper = QNativeInterface::QSGOpenGLTexture::fromNative(frame->id, window, size,
                 opaque ? QQuickWindow::CreateTextureOptions() : QQuickWindow::TextureHasAlphaChannel);
@@ -307,7 +297,10 @@ public:
         }
         if (cache) {
             frame->bufferLifetime = bufferLifetime(buffer);
-            if (m_buffers.size() >= 8 && !m_buffers.contains(buffer)) {
+            // Keep normal double/triple buffering cheap without retaining
+            // imports for two full pools on a 1 GiB device.
+            const int capacity = devicePolicy().small ? 4 : 8;
+            if (m_buffers.size() >= capacity && !m_buffers.contains(buffer)) {
                 auto it = m_buffers.begin();
                 while (it.key() == committed || it.value() == m_active)
                     ++it;
@@ -322,11 +315,17 @@ public:
         return true;
     }
 
-    void collectExpired()
+    void collectExpired(const QSize &size)
     {
         // A finalizer on any thread can expire the token, including before
         // a new buffer is allocated at the same address.
-        m_buffers.removeIf([](auto entry) { return entry.value()->bufferLifetime.expired(); });
+        // A GL binding can pin the old allocation after resize even if
+        // the producer has not destroyed its old pool yet. m_active keeps
+        // the sampled texture alive until show() switches to its successor.
+        m_buffers.removeIf([&size](auto entry) {
+            return entry.value()->bufferLifetime.expired()
+                || (devicePolicy().small && entry.value()->texture->textureSize() != size);
+        });
     }
 
     void upload(QQuickWindow *window, const QImage &image)
@@ -829,7 +828,7 @@ void WebView::restore()
 {
     if (!m_trimmed)
         return;
-    QString target = m_trimmedUri.isEmpty() ? url() : m_trimmedUri;
+    QString target = resumeUri();
     if (target.isEmpty())
         target = QStringLiteral("about:blank");
     load(target);
@@ -1029,12 +1028,21 @@ static void applyDeveloperSwitches(WebKitSettings *settings)
 }
 #endif
 
-static void enableFeatures(WebKitSettings *settings, std::initializer_list<const char *> identifiers)
+static void configureFeatures(WebKitSettings *settings)
 {
     WebKitFeatureList *features = webkit_settings_get_all_features();
-    for (const char *identifier : identifiers) {
+    const auto set = [&](const char *identifier, bool enabled) {
         if (auto *feature = webkit_feature_list_find(features, identifier))
-            webkit_settings_set_feature_enabled(settings, feature, TRUE);
+            webkit_settings_set_feature_enabled(settings, feature, enabled);
+    };
+    set("StorageAPI", true);
+    set("StorageAPIEstimate", true);
+    if (devicePolicy().constrained()) {
+        // Spend the two cores on the foreground page. Leave normal link
+        // preload, media and WebGL available to the current document.
+        set("HiddenPageDOMTimerThrottling", true);
+        set("HiddenPageCSSAnimationSuspension", true);
+        set("SpeculationRulesPrefetch", false);
     }
     webkit_feature_list_unref(features);
 }
@@ -1228,12 +1236,12 @@ void WebView::createWebView()
         applyWebGPU(settings, engine->webGPU());
     // navigator.storage: sites can see their quota (estimate) and ask to
     // keep their data (persist), as games that cache large assets do.
-    enableFeatures(settings, {"StorageAPI", "StorageAPIEstimate"});
+    configureFeatures(settings);
 #ifdef OMAWEB_DEVELOPER_BUILD
     applyDeveloperSwitches(settings);
 #endif
     const auto pageCache = OMAWEB_DEV_SWITCH("OMAWEB_PAGE_CACHE");
-    m_pageCacheDefault = pageCache == "1" || (pageCache != "0" && !BrowserEngine::lowMemoryDevice());
+    m_pageCacheDefault = pageCache == "1" || (pageCache != "0" && !devicePolicy().lowMemory);
 
     m_contentManager = webkit_user_content_manager_new();
     if (!BrowserEngine::missingMediaPackages().isEmpty())
@@ -1359,7 +1367,13 @@ void WebView::connectSignals()
     }), this);
     g_signal_connect_swapped(m_webView, "notify::title", G_CALLBACK(+[](WebView *self) { Q_EMIT self->titleChanged(); }), this);
     g_signal_connect_swapped(m_webView, "notify::is-loading", G_CALLBACK(+[](WebView *self) { Q_EMIT self->loadingChanged(); }), this);
-    g_signal_connect_swapped(m_webView, "notify::estimated-load-progress", G_CALLBACK(+[](WebView *self) { Q_EMIT self->progressChanged(); }), this);
+    g_signal_connect_swapped(m_webView, "notify::estimated-load-progress", G_CALLBACK(+[](WebView *self) {
+        // Only the thin progress line listens. Skip sub-percent changes
+        // while subresources stream in, but keep progress() exact for IPC.
+        const int percent = int(self->progress() * 100);
+        if (std::exchange(self->m_progressPercent, percent) != percent)
+            Q_EMIT self->progressChanged();
+    }), this);
     g_signal_connect_swapped(webkit_web_view_get_back_forward_list(m_webView), "changed",
         G_CALLBACK(+[](WebView *self) { Q_EMIT self->historyChanged(); }), this);
 }
@@ -1678,6 +1692,7 @@ void WebView::updateMapped()
             webkit_web_view_reload(m_webView);
     } else {
         wpe_view_unmap(view);
+        wpe_view_set_visible(view, FALSE);
         // Nothing renders while hidden: hand back a frame that was synced
         // but will not be swapped, so WebKit does not wait for it.
         if (m_ackQueued.fetchAndStoreOrdered(0) || m_inFlight) {
@@ -2368,19 +2383,31 @@ QString registrableDomain(const QString &host)
 
 } // namespace
 
+const AddressParts &WebView::addressParts() const
+{
+    // The three bar bindings read the same URL in succession, including
+    // on history changes made by JavaScript without a network navigation.
+    const QString uri = url();
+    if (uri != m_addressUri) {
+        m_addressUri = uri;
+        m_addressParts = splitDisplayAddress(displayAddress(uri), registrableDomain(omaweb::siteHost(uri)));
+    }
+    return m_addressParts;
+}
+
 QString WebView::addressPrefix() const
 {
-    return splitDisplayAddress(displayUrl(), registrableDomain(siteHost())).prefix;
+    return addressParts().prefix;
 }
 
 QString WebView::addressDomain() const
 {
-    return splitDisplayAddress(displayUrl(), registrableDomain(siteHost())).domain;
+    return addressParts().domain;
 }
 
 QString WebView::addressSuffix() const
 {
-    return splitDisplayAddress(displayUrl(), registrableDomain(siteHost())).suffix;
+    return addressParts().suffix;
 }
 
 void WebView::setError(const QString &kind, const QString &host, const QString &detail)
@@ -2816,7 +2843,7 @@ void WebView::copyImage(const QString &uri)
         return;
     // Fetched with the page's cookies into a temporary file, then put on the
     // clipboard as an image; it never shows as a download.
-    WebKitDownload *download = webkit_network_session_download_uri(engine->networkSession(), uri.toUtf8().constData());
+    WebKitDownload *download = engine->download(uri.toUtf8());
     auto *directory = new QTemporaryDir;
     g_object_set_data_full(G_OBJECT(download), "omaweb-clipboard", directory, [](gpointer d) { delete static_cast<QTemporaryDir *>(d); });
     g_signal_connect(download, "decide-destination", G_CALLBACK(+[](WebKitDownload *d, const char *, gpointer) -> gboolean {
@@ -2840,7 +2867,7 @@ void WebView::saveUri(const QString &uri)
     auto *engine = BrowserEngine::instance();
     if (!engine || !engine->networkSession() || uri.isEmpty())
         return;
-    trackDownload(webkit_network_session_download_uri(engine->networkSession(), uri.toUtf8().constData()));
+    trackDownload(engine->download(uri.toUtf8()));
 }
 
 // --- downloads --------------------------------------------------------------
